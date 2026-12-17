@@ -1,0 +1,88 @@
+import json
+import subprocess
+import sys
+import threading
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from core import answer, build, restore, save
+from demo_data import SYSTEM
+from proxy import State, serve
+
+
+class Fake(BaseHTTPRequestHandler):
+    reply = "upstream"
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        data = json.dumps({"choices": [{"message": {"content": self.reply}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def run(server):
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}"
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    path = tmp_path_factory.mktemp("d") / "logs.jsonl"
+    path.write_text(subprocess.check_output([sys.executable, ROOT / "demo_data.py"], text=True))
+    return build(path)
+
+
+def ask(url, text, system=SYSTEM):
+    body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]}
+    request = urllib.request.Request(url + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request) as r:
+        return json.load(r)["choices"][0]["message"]["content"], r.headers["X-Codecut-Tier"]
+
+
+def test_accuracy_on_unseen(built):
+    _, stats, total = built
+    for tier in ("code", "model"):
+        n, right = stats[tier]
+        assert not n or right / n >= 0.9
+    assert stats["code"][0] + stats["model"][0] > total * 0.3
+
+
+def test_save_and_restore(built, tmp_path):
+    bundle = built[0]
+    save(bundle, tmp_path)
+    again = restore(tmp_path)
+    for text in ("charged twice please help", "reset my password", "zzz qqq"):
+        assert answer(again, text) == answer(bundle, text)
+
+
+def test_proxy_routes_and_falls_back(built, tmp_path):
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    state = State(built[0], run(upstream), tmp_path / "log.jsonl", check_every=1000)
+    server = serve(state, 0)
+    url = run(server)
+    assert ask(url, "reset my password")[0] == "account"
+    assert ask(url, "zzz qqq") == ("upstream", "llm")
+    assert ask(url, "reset my password", "other task") == ("upstream", "llm")
+    state.check_every = 1
+    for _ in range(20):
+        ask(url, "reset my password")
+    assert not state.enabled
+    assert ask(url, "reset my password") == ("upstream", "llm")
+    server.shutdown()
+    upstream.shutdown()
+
+
+def test_unfamiliar_messages_go_to_big_ai(built):
+    for text in ("do you have a student discount", "what are your hours on friday", "my dog ate the router"):
+        assert answer(built[0], text)[1] == "llm"

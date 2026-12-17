@@ -1,0 +1,112 @@
+import json
+import threading
+import urllib.error
+import urllib.request
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from core import answer, norm
+
+
+class State:
+    def __init__(self, bundle, upstream, log, check_every=20):
+        self.bundle, self.upstream, self.log, self.check_every = bundle, upstream.rstrip("/"), log, check_every
+        self.lock = threading.Lock()
+        self.recent = deque(maxlen=50)
+        self.local = 0
+        self.enabled = True
+        self.counts = {"code": 0, "model": 0, "llm": 0}
+
+    def record(self, system, text, output):
+        with self.lock, open(self.log, "a") as f:
+            f.write(json.dumps({"system": system, "input": text, "output": output}) + "\n")
+
+    def compare(self, same):
+        with self.lock:
+            self.recent.append(same)
+            if len(self.recent) >= 20 and sum(self.recent) / len(self.recent) < self.bundle["target"]:
+                self.enabled = False
+
+
+def parse(body):
+    try:
+        messages = body["messages"]
+        system = "\n".join(m["content"] for m in messages if m["role"] == "system")
+        others = [m for m in messages if m["role"] != "system"]
+        if len(others) != 1 or others[0]["role"] != "user" or not isinstance(others[0]["content"], str):
+            return None
+        if body.get("stream") or body.get("tools") or body.get("response_format") or body.get("n", 1) != 1:
+            return None
+        return system, others[0]["content"]
+    except (KeyError, TypeError):
+        return None
+
+
+def make_handler(state):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send(self, status, data, kind="application/json", tier="llm"):
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Codecut-Tier", tier)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def forward(self, raw):
+            headers = {"Content-Type": "application/json"}
+            if self.headers.get("Authorization"):
+                headers["Authorization"] = self.headers["Authorization"]
+            request = urllib.request.Request(state.upstream + "/chat/completions", raw, headers)
+            try:
+                with urllib.request.urlopen(request, timeout=120) as r:
+                    return r.status, r.read(), r.headers.get("Content-Type", "application/json")
+            except urllib.error.HTTPError as e:
+                return e.code, e.read(), "application/json"
+            except (urllib.error.URLError, TimeoutError):
+                return 502, b'{"error":"upstream unreachable"}', "application/json"
+
+        def do_GET(self):
+            self.send(200, json.dumps({"enabled": state.enabled, **state.counts}).encode())
+
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if not self.path.endswith("/chat/completions"):
+                return self.send(404, b'{"error":"not found"}')
+            try:
+                task = parse(json.loads(raw))
+            except ValueError:
+                task = None
+            ours = task is not None and task[0] == state.bundle["system"]
+            label, tier, checking = None, "llm", False
+            if ours and state.enabled:
+                label, tier = answer(state.bundle, norm(task[1]))
+            if label is not None:
+                with state.lock:
+                    state.local += 1
+                    checking = state.local % state.check_every == 0
+            if label is not None and not checking:
+                state.counts[tier] += 1
+                body = {"object": "chat.completion", "model": f"codecut-{tier}",
+                        "choices": [{"index": 0, "finish_reason": "stop",
+                                     "message": {"role": "assistant", "content": label}}]}
+                return self.send(200, json.dumps(body).encode(), tier=tier)
+            status, data, kind = self.forward(raw)
+            state.counts["llm"] += 1
+            if ours and status == 200:
+                try:
+                    output = json.loads(data)["choices"][0]["message"]["content"].strip()
+                    state.record(task[0], task[1], output)
+                    if checking:
+                        state.compare(output == label)
+                except (ValueError, KeyError, IndexError, AttributeError):
+                    pass
+            self.send(status, data, kind)
+
+    return Handler
+
+
+def serve(state, port=8787):
+    return ThreadingHTTPServer(("127.0.0.1", port), make_handler(state))

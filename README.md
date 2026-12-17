@@ -1,0 +1,21 @@
+# codecut
+
+Cuts the cost of AI calls that sort text into categories: code first, a small model second, the big AI last.
+
+```
+python3 demo_data.py > demo.jsonl
+python3 cli.py scan demo.jsonl
+python3 cli.py build demo.jsonl
+python3 cli.py serve
+```
+
+Logs are one JSON object per line: `{"system": "...", "input": "...", "output": "..."}`.
+
+`scan` and `build` run entirely on your computer. `serve` sends unhandled calls to your AI provider and saves them to `logs.jsonl`, which contains customer text.
+
+Limits:
+- The small model is a word-count classifier, not a fine-tuned language model.
+- "Matched" means it agreed with the big AI, not that the big AI was right.
+- One task (one system prompt) at a time.
+- Demo data is made up, so its numbers prove nothing about real tickets.
+- Price per call and monthly volume are placeholders: pass `--cost` and `--calls`.
