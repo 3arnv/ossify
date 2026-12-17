@@ -1,4 +1,5 @@
 import csv
+import io
 import json
 import math
 import random
@@ -8,7 +9,7 @@ from pathlib import Path
 
 
 def norm(text):
-    return " ".join(re.findall(r"[a-z0-9']+", text.lower()))
+    return " ".join(re.findall(r"[\w']+", text.lower()))
 
 
 def grams(text):
@@ -16,15 +17,43 @@ def grams(text):
     return words + [f"{a} {b}" for a, b in zip(words, words[1:])]
 
 
+def pick(row, names):
+    return next((n for n in names if n in row), None)
+
+
+def text_of(path):
+    data = path.read_bytes()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
 def read(path):
     path = Path(path)
+    if not path.is_file():
+        raise SystemExit(f"cannot find the file {path}")
+    text = text_of(path)
     if path.suffix.lower() != ".csv":
-        return [json.loads(line) for line in path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
-    with path.open(newline="", encoding="utf-8-sig") as f:
-        rows = [{(k or "").strip().lower(): v or "" for k, v in r.items()} for r in csv.DictReader(f)]
-    if rows and not {"input", "output"} <= rows[0].keys():
+        rows = []
+        for number, line in enumerate(text.split("\n"), 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                row["input"], row["output"]
+            except (ValueError, KeyError, TypeError):
+                raise SystemExit(f"line {number} needs to be JSON with input and output")
+            rows.append(row)
+        return rows
+    rows = [{(k or "").strip().lower(): v or "" for k, v in r.items()} for r in csv.DictReader(io.StringIO(text, newline=""))]
+    if not rows:
+        return rows
+    given = pick(rows[0], ("input", "text", "message"))
+    wanted = pick(rows[0], ("output", "label", "tag", "category"))
+    if not given or not wanted:
         raise SystemExit("the CSV needs two columns named input and output")
-    return [r for r in rows if r["input"].strip() and r["output"].strip()]
+    return [{"input": r[given], "output": r[wanted]} for r in rows if r[given].strip() and r[wanted].strip()]
 
 
 def load(path):

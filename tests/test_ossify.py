@@ -12,7 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from core import answer, build, restore, save
+from core import answer, build, load, restore, save
 from demo_data import SYSTEM
 from proxy import State, serve
 
@@ -100,6 +100,19 @@ def test_report_holds_no_messages(tmp_path):
     text = (tmp_path / "ossify_report.txt").read_text()
     assert "calls kept off the big AI" in text
     assert "password" not in text
+
+
+def test_messy_files(tmp_path):
+    path = tmp_path / "excel.csv"
+    path.write_text("Message,Tag\nfactura está mal,cuenta\nне могу войти,account\n", encoding="utf-8")
+    assert [x for _, rows in [load(path)] for x, _ in rows] == ["factura está mal", "не могу войти"]
+    path.write_bytes("text,label\nfactura está mal,cuenta\n".encode("cp1252"))
+    assert load(path)[1] == [("factura está mal", "cuenta")]
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("not json\n")
+    for broken in (bad, tmp_path / "missing.csv"):
+        with pytest.raises(SystemExit):
+            load(broken)
 
 
 def test_unfamiliar_messages_go_to_big_ai(built):

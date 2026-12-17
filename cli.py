@@ -11,7 +11,7 @@ def report(stats, total, args):
     lines = [f"tested on {total} examples it had not seen"]
     for tier, name in (("code", "code"), ("model", "small model"), ("llm", "big AI")):
         n, right = stats[tier]
-        match = f", matched the big AI {right / n:.0%}" if n and tier != "llm" else ""
+        match = f", matched your outputs {right / n:.0%}" if n and tier != "llm" else ""
         lines.append(f"  {name:12} {n / total:5.0%}{match}")
     saved = free / total * args.calls * args.cost
     lines.append(f"calls kept off the big AI: {free / total:.0%}")
