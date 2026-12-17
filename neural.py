@@ -1,3 +1,4 @@
+import functools
 import importlib.util
 import math
 import os
@@ -27,6 +28,25 @@ def vectors(tokenizer, base, texts):
     return torch.nn.functional.normalize(base(**batch).last_hidden_state[:, 0], dim=1)
 
 
+@functools.lru_cache(maxsize=1)
+def plain():
+    return load(MODEL)
+
+
+def embed(tokenizer, base, texts):
+    import torch
+    with torch.no_grad():
+        return torch.cat([vectors(tokenizer, base, texts[i:i + 64]) for i in range(0, len(texts), 64)])
+
+
+def closeness(seen, texts):
+    return (embed(*plain(), texts) @ seen.T).max(dim=1).values
+
+
+def floor(net, texts):
+    return float(closeness(net[3], texts).quantile(0.01))
+
+
 def batches(data, order, size=32):
     data = data[:]
     order.shuffle(data)
@@ -43,8 +63,7 @@ def train(rows, labels, say=lambda text: print(text, file=sys.stderr, flush=True
     say(f"training the small model on {len(rows):,} examples, this takes a while")
     tokenizer, base = load(MODEL)
     number = {y: i for i, y in enumerate(labels)}
-    with torch.no_grad():
-        inputs = torch.cat([vectors(tokenizer, base, [x for x, _ in rows[i:i + 64]]) for i in range(0, len(rows), 64)])
+    inputs = embed(tokenizer, base, [x for x, _ in rows])
     truth = torch.tensor([number[y] for _, y in rows])
     head = torch.nn.Linear(inputs.shape[1], len(labels))
     start = torch.optim.Adam(head.parameters(), lr=0.1, weight_decay=1e-5)
@@ -64,13 +83,15 @@ def train(rows, labels, say=lambda text: print(text, file=sys.stderr, flush=True
             opt.step()
         say(f"  round {turn + 1} of {rounds} done")
     base.eval()
-    return tokenizer, base, head.eval()
+    return tokenizer, base, head.eval(), inputs
 
 
-def guess(net, labels, text):
+def guess(net, labels, text, cut=None):
     import torch
-    tokenizer, base, head = net
+    tokenizer, base, head, seen = net
     with LOCK, torch.no_grad():
+        if cut is not None and float(closeness(seen, [text])[0]) < cut:
+            return None, 0.0
         odds = head(vectors(tokenizer, base, [text])).softmax(1)[0]
     best = int(odds.argmax())
     return labels[best], float(odds[best])
@@ -78,10 +99,11 @@ def guess(net, labels, text):
 
 def store(net, folder):
     import torch
-    tokenizer, base, head = net
+    tokenizer, base, head, seen = net
     tokenizer.save_pretrained(folder)
     base.save_pretrained(folder)
     torch.save(head.state_dict(), Path(folder) / "head.pt")
+    torch.save(seen, Path(folder) / "seen.pt")
 
 
 def fetch(folder):
@@ -90,4 +112,4 @@ def fetch(folder):
     state = torch.load(Path(folder) / "head.pt", weights_only=True)
     head = torch.nn.Linear(state["weight"].shape[1], state["weight"].shape[0])
     head.load_state_dict(state)
-    return tokenizer, base, head.eval()
+    return tokenizer, base, head.eval(), torch.load(Path(folder) / "seen.pt", weights_only=True)

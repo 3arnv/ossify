@@ -160,7 +160,7 @@ def predict(model, text):
     if not words or sum(w in weights for w in words) / len(words) < 0.8:
         return None, 0.0
     if "vocab" in model:
-        return neural.guess(model["_net"], model["labels"], text)
+        return neural.guess(model["_net"], model["labels"], text, model.get("cut"))
     found = features(text)
     odds = softmax([weights[g] for g in found if g in weights], 1 / math.sqrt(len(found)))
     best = max(odds)
@@ -206,6 +206,8 @@ def learn(system, rows, target, kind="simple", seed=0):
     train, check, test = split(rows, seed)
     rules = learn_rules(train, check, target)
     model = train_neural(train) if kind == "neural" else train_model(train)
+    if kind == "neural":
+        model["cut"] = neural.floor(model["_net"], [x for x, _ in check])
     rest = [(x, y) for x, y in check if apply_rules(rules, x) is None]
     task = {"system": system, "rules": rules, "model": model, "threshold": pick_threshold(model, rest, target)}
     stats = {tier: [0, 0] for tier in ("code", "model", "llm")}

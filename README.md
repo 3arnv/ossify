@@ -51,6 +51,7 @@ Logs are one JSON object per line: `{"system": "...", "input": "...", "output": 
 
 Limits:
 - The small model is a fine-tuned open-source text model that picks a category. It does not write text.
+- A message unlike anything in your examples goes to the big AI. A few off-topic ones can still slip through.
 - The default model is English only. Set `OSSIFY_MODEL` to use another.
 - "Matched" means it agreed with the big AI, not that the big AI was right.
 - Only calls that pick a category. Calls where the AI writes a reply stay on the big AI.
