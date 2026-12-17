@@ -18,6 +18,16 @@ python3 ossify.pyz shrink prompt.txt
 
 Removes filler words and extra spacing. `serve --shrink` does the same to system prompts sent to the big AI. Test your answers before relying on it.
 
+## Start with no data
+
+```
+python3 ossify.pyz serve
+```
+
+Point your app at `http://127.0.0.1:8787/v1`. Every call goes to your AI provider and is saved to `logs.jsonl`. After a few hundred calls run `python3 ossify.pyz build logs.jsonl`, then `serve` again.
+
+Each system prompt is its own task with its own rules and model. If one task's local answers stop matching, only that task switches back to the big AI.
+
 ## From source
 
 ```
@@ -32,8 +42,8 @@ Logs are one JSON object per line: `{"system": "...", "input": "...", "output": 
 `scan` and `build` run entirely on your computer. `serve` sends unhandled calls to your AI provider and saves them to `logs.jsonl`, which contains customer text.
 
 Limits:
-- The small model is a word-count classifier, not a fine-tuned language model.
+- The small model is a text classifier (logistic regression on words and letter groups), not a language model.
 - "Matched" means it agreed with the big AI, not that the big AI was right.
-- One task (one system prompt) at a time.
+- Only calls that pick a category. Calls where the AI writes a reply stay on the big AI.
 - Demo data is made up, so its numbers prove nothing about real tickets.
 - Price per call and monthly volume are placeholders: pass `--cost` and `--calls`.

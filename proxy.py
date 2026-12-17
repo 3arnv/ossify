@@ -2,7 +2,7 @@ import json
 import threading
 import urllib.error
 import urllib.request
-from collections import deque
+from collections import defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from core import answer, norm, shrink
@@ -13,20 +13,22 @@ class State:
         self.shrink = shrink
         self.bundle, self.upstream, self.log, self.check_every = bundle, upstream.rstrip("/"), log, check_every
         self.lock = threading.Lock()
-        self.recent = deque(maxlen=50)
-        self.local = 0
-        self.enabled = True
+        self.tasks = {task["system"]: task for task in bundle["tasks"]}
+        self.recent = defaultdict(lambda: deque(maxlen=50))
+        self.local = defaultdict(int)
+        self.disabled = set()
         self.counts = {"code": 0, "model": 0, "llm": 0}
 
     def record(self, system, text, output):
         with self.lock, open(self.log, "a") as f:
             f.write(json.dumps({"system": system, "input": text, "output": output}) + "\n")
 
-    def compare(self, same):
+    def compare(self, system, same):
         with self.lock:
-            self.recent.append(same)
-            if len(self.recent) >= 20 and sum(self.recent) / len(self.recent) < self.bundle["target"]:
-                self.enabled = False
+            recent = self.recent[system]
+            recent.append(same)
+            if len(recent) >= 20 and sum(recent) / len(recent) < self.bundle["target"]:
+                self.disabled.add(system)
 
 
 def parse(body):
@@ -81,7 +83,7 @@ def make_handler(state):
                 return 502, b'{"error":"upstream unreachable"}', "application/json"
 
         def do_GET(self):
-            self.send(200, json.dumps({"enabled": state.enabled, **state.counts}).encode())
+            self.send(200, json.dumps({"tasks": len(state.tasks), "switched_off": len(state.disabled), **state.counts}).encode())
 
         def do_POST(self):
             raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -91,14 +93,14 @@ def make_handler(state):
                 task = parse(json.loads(raw))
             except ValueError:
                 task = None
-            ours = task is not None and task[0] == state.bundle["system"]
+            system = task[0] if task else None
             label, tier, checking = None, "llm", False
-            if ours and state.enabled:
-                label, tier = answer(state.bundle, norm(task[1]))
+            if system in state.tasks and system not in state.disabled:
+                label, tier = answer(state.tasks[system], norm(task[1]))
             if label is not None:
                 with state.lock:
-                    state.local += 1
-                    checking = state.local % state.check_every == 0
+                    state.local[system] += 1
+                    checking = state.local[system] % state.check_every == 0
             if label is not None and not checking:
                 state.counts[tier] += 1
                 body = {"object": "chat.completion", "model": f"ossify-{tier}",
@@ -107,12 +109,12 @@ def make_handler(state):
                 return self.send(200, json.dumps(body).encode(), tier=tier)
             status, data, kind = self.forward(shorten(raw) if state.shrink else raw)
             state.counts["llm"] += 1
-            if ours and status == 200:
+            if task and status == 200:
                 try:
                     output = json.loads(data)["choices"][0]["message"]["content"].strip()
                     state.record(task[0], task[1], output)
                     if checking:
-                        state.compare(output == label)
+                        state.compare(system, output == label)
                 except (ValueError, KeyError, IndexError, AttributeError):
                     pass
             self.send(status, data, kind)

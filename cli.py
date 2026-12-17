@@ -6,16 +6,24 @@ from core import build, restore, save, shrink
 from proxy import State, serve
 
 
-def report(stats, total, args):
-    free = stats["code"][0] + stats["model"][0]
-    lines = [f"tested on {total} examples it had not seen"]
-    for tier, name in (("code", "code"), ("model", "small model"), ("llm", "big AI")):
-        n, right = stats[tier]
-        match = f", matched your outputs {right / n:.0%}" if n and tier != "llm" else ""
-        lines.append(f"  {name:12} {n / total:5.0%}{match}")
-    saved = free / total * args.calls * args.cost
-    lines.append(f"calls kept off the big AI: {free / total:.0%}")
-    lines.append(f"estimated saving: ${saved:,.2f} a month at {args.calls:,} calls and ${args.cost} each (change with --calls and --cost)")
+def report(results, skipped, args):
+    lines = []
+    free = total = 0
+    for number, result in enumerate(results, 1):
+        stats, tested = result["stats"], result["tested"]
+        lines.append(f"task {number}: {result['examples']:,} examples, tested on {tested:,} it had not seen")
+        for tier, name in (("code", "code"), ("model", "small model"), ("llm", "big AI")):
+            n, right = stats[tier]
+            match = f", matched your outputs {right / n:.0%}" if n and tier != "llm" else ""
+            lines.append(f"  {name:12} {n / tested:5.0%}{match}")
+        free += (stats["code"][0] + stats["model"][0]) / tested * result["examples"]
+        total += result["examples"]
+    for count, reason in skipped:
+        lines.append(f"left on the big AI: {count:,} examples ({reason})")
+        total += count
+    share = free / total
+    lines.append(f"calls kept off the big AI: {share:.0%}")
+    lines.append(f"estimated saving: ${share * args.calls * args.cost:,.2f} a month at {args.calls:,} calls and ${args.cost} each (change with --calls and --cost)")
     text = "\n".join(lines) + "\n"
     print(text, end="")
     Path("ossify_report.txt").write_text(text)
@@ -52,12 +60,19 @@ def main():
         return
     if args.command == "serve":
         print(f"point your app at http://127.0.0.1:{args.port}/v1")
-        serve(State(restore(args.out), args.upstream, args.log, shrink=args.shrink), args.port).serve_forever()
-    bundle, stats, total = build(args.logs, args.target)
-    report(stats, total, args)
+        if (Path(args.out) / "model.json").is_file():
+            bundle = restore(args.out)
+        else:
+            bundle = {"target": 0.95, "tasks": []}
+            print(f"no model yet: every call goes to the big AI and is saved to {args.log}")
+            print(f"after a few hundred calls run: ossify build {args.log}")
+        serve(State(bundle, args.upstream, args.log, shrink=args.shrink), args.port).serve_forever()
+    bundle, results, skipped = build(args.logs, args.target)
+    report(results, skipped, args)
     if args.command == "build":
         save(bundle, args.out)
-        print(f"wrote {args.out}/rules.py ({len(bundle['rules'])} rules) and {args.out}/model.json")
+        rules = sum(len(task["rules"]) for task in bundle["tasks"])
+        print(f"wrote {args.out}/rules.py ({rules} rules) and {args.out}/model.json")
 
 
 if __name__ == "__main__":

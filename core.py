@@ -84,12 +84,10 @@ def load(path):
     rows = read(path)
     if not rows:
         raise SystemExit("no examples found")
-    system = Counter(r.get("system", "") for r in rows).most_common(1)[0][0]
-    seen = {}
+    tasks = defaultdict(dict)
     for r in rows:
-        if r.get("system", "") == system:
-            seen[norm(r["input"])] = r["output"].strip()
-    return system, list(seen.items())
+        tasks[r.get("system") or ""][norm(r["input"])] = str(r["output"]).strip()
+    return sorted(((system, list(seen.items())) for system, seen in tasks.items()), key=lambda t: -len(t[1]))
 
 
 def split(rows, seed=0):
@@ -121,32 +119,48 @@ def learn_rules(train, check, target, min_hits=5):
     return rules
 
 
-def train_model(train):
-    labels = Counter(y for _, y in train)
-    words = {y: Counter() for y in labels}
-    for x, y in train:
-        words[y].update(grams(x))
-    vocab = set().union(*words.values())
-    return {"labels": labels, "words": words, "size": len(vocab), "vocab": sorted(vocab)}
+def features(text):
+    marked = (f"<{word}>" for word in norm(text).split())
+    return list(dict.fromkeys(grams(text) + [f"#{m[i:i + 4]}" for m in marked for i in range(len(m) - 3)]))
+
+
+def softmax(rows, scale):
+    scores = [sum(column) * scale for column in zip(*rows)]
+    top = max(scores)
+    odds = [math.exp(s - top) for s in scores]
+    total = sum(odds)
+    return [o / total for o in odds]
+
+
+def train_model(train, epochs=8, speed=15):
+    labels = sorted({y for _, y in train})
+    number = {y: i for i, y in enumerate(labels)}
+    data = [(features(x), number[y]) for x, y in train]
+    data = [(found, y) for found, y in data if found]
+    weights = {g: [0.0] * len(labels) for found, _ in data for g in found}
+    order = random.Random(0)
+    for epoch in range(epochs):
+        order.shuffle(data)
+        for found, y in data:
+            scale = 1 / math.sqrt(len(found))
+            rows = [weights[g] for g in found]
+            step = speed / (1 + epoch) * scale
+            moves = [(i, step * ((i == y) - p)) for i, p in enumerate(softmax(rows, scale)) if i == y or p > 0.005]
+            for row in rows:
+                for i, move in moves:
+                    row[i] += move
+    return {"labels": labels, "weights": {g: [round(w, 3) for w in row] for g, row in weights.items()}}
 
 
 def predict(model, text):
-    vocab = model.get("_set")
-    if vocab is None:
-        vocab = model["_set"] = set(model["vocab"])
+    weights = model["weights"]
     words = norm(text).split()
-    known = [g for g in grams(text) if g in vocab]
-    if not words or sum(w in vocab for w in words) / len(words) < 0.8:
+    if not words or sum(w in weights for w in words) / len(words) < 0.8:
         return None, 0.0
-    total = sum(model["labels"].values())
-    scores = {}
-    for label, n in model["labels"].items():
-        counts = model["words"][label]
-        denom = sum(counts.values()) + model["size"]
-        scores[label] = math.log(n / total) + sum(math.log((counts.get(g, 0) + 1) / denom) for g in known)
-    top = max(scores, key=scores.get)
-    mass = sum(math.exp(s - scores[top]) for s in scores.values())
-    return top, 1 / mass
+    found = features(text)
+    odds = softmax([weights[g] for g in found if g in weights], 1 / math.sqrt(len(found)))
+    best = max(odds)
+    return model["labels"][odds.index(best)], best
 
 
 def pick_threshold(model, check, target, min_hits=10):
@@ -160,50 +174,71 @@ def pick_threshold(model, check, target, min_hits=10):
     return best
 
 
-def answer(bundle, text):
-    label = apply_rules(bundle["rules"], text)
+def answer(task, text):
+    label = apply_rules(task["rules"], text)
     if label is not None:
         return label, "code"
-    if bundle["threshold"] is not None:
-        label, conf = predict(bundle["model"], text)
-        if label is not None and conf >= bundle["threshold"]:
+    if task["threshold"] is not None:
+        label, conf = predict(task["model"], text)
+        if label is not None and conf >= task["threshold"]:
             return label, "model"
     return None, "llm"
 
 
-def build(path, target=0.95):
-    system, rows = load(path)
+def unfit(rows):
     if len(rows) < 100:
-        raise SystemExit(f"need at least 100 different examples, found {len(rows)}")
+        return "needs at least 100 different examples"
     if len({y for _, y in rows}) > max(30, len(rows) // 20):
-        raise SystemExit("too many different answers: this only works for sorting into categories")
-    train, check, test = split(rows)
+        return "too many different answers, this only works for sorting into categories"
+
+
+def learn(system, rows, target, seed=0):
+    train, check, test = split(rows, seed)
     rules = learn_rules(train, check, target)
     model = train_model(train)
     rest = [(x, y) for x, y in check if apply_rules(rules, x) is None]
-    bundle = {"system": system, "target": target, "rules": rules, "model": model,
-              "threshold": pick_threshold(model, rest, target)}
+    task = {"system": system, "rules": rules, "model": model, "threshold": pick_threshold(model, rest, target)}
     stats = {tier: [0, 0] for tier in ("code", "model", "llm")}
     for x, y in test:
-        label, tier = answer(bundle, x)
+        label, tier = answer(task, x)
         stats[tier][0] += 1
         stats[tier][1] += tier == "llm" or label == y
-    return bundle, stats, len(test)
+    return task, {"examples": len(rows), "tested": len(test), "stats": stats}
+
+
+def build(path, target=0.95):
+    tasks, results, skipped = [], [], []
+    for system, rows in load(path):
+        reason = unfit(rows)
+        if reason:
+            skipped.append((len(rows), reason))
+            continue
+        task, result = learn(system, rows, target)
+        tasks.append(task)
+        results.append(result)
+    if not tasks:
+        raise SystemExit(f"nothing to build: {skipped[0][1]} (found {skipped[0][0]} examples)")
+    return {"target": target, "tasks": tasks}, results, skipped
 
 
 def save(bundle, out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    model = {k: v for k, v in bundle["model"].items() if k != "_set"}
-    (out / "model.json").write_text(json.dumps({**bundle, "model": model, "rules": None}))
-    lines = "".join(f"    ({p!r}, {y!r}),\n" for p, y in bundle["rules"])
-    (out / "rules.py").write_text(f"RULES = [\n{lines}]\n")
+    tasks = [{**task, "rules": None} for task in bundle["tasks"]]
+    (out / "model.json").write_text(json.dumps({**bundle, "tasks": tasks}))
+    lines = []
+    for task in bundle["tasks"]:
+        lines.append(f"    {task['system']!r}: [\n")
+        lines += [f"        ({p!r}, {y!r}),\n" for p, y in task["rules"]]
+        lines.append("    ],\n")
+    (out / "rules.py").write_text("RULES = {\n" + "".join(lines) + "}\n", encoding="utf-8")
 
 
 def restore(out):
     out = Path(out)
     bundle = json.loads((out / "model.json").read_text())
     scope = {}
-    exec((out / "rules.py").read_text(), scope)
-    bundle["rules"] = scope["RULES"]
+    exec((out / "rules.py").read_text(encoding="utf-8"), scope)
+    for task in bundle["tasks"]:
+        task["rules"] = scope["RULES"][task["system"]]
     return bundle

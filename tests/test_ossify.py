@@ -52,7 +52,8 @@ def ask(url, text, system=SYSTEM):
 
 
 def test_accuracy_on_unseen(built):
-    _, stats, total = built
+    result = built[1][0]
+    stats, total = result["stats"], result["tested"]
     for tier in ("code", "model"):
         n, right = stats[tier]
         assert not n or right / n >= 0.9
@@ -64,7 +65,7 @@ def test_save_and_restore(built, tmp_path):
     save(bundle, tmp_path)
     again = restore(tmp_path)
     for text in ("charged twice please help", "reset my password", "zzz qqq"):
-        assert answer(again, text) == answer(bundle, text)
+        assert answer(again["tasks"][0], text) == answer(bundle["tasks"][0], text)
 
 
 def test_proxy_routes_and_falls_back(built, tmp_path):
@@ -78,7 +79,7 @@ def test_proxy_routes_and_falls_back(built, tmp_path):
     state.check_every = 1
     for _ in range(20):
         ask(url, "reset my password")
-    assert not state.enabled
+    assert SYSTEM in state.disabled
     assert ask(url, "reset my password") == ("upstream", "llm")
     server.shutdown()
     upstream.shutdown()
@@ -105,9 +106,9 @@ def test_report_holds_no_messages(tmp_path):
 def test_messy_files(tmp_path):
     path = tmp_path / "excel.csv"
     path.write_text("Message,Tag\nfactura está mal,cuenta\nне могу войти,account\n", encoding="utf-8")
-    assert [x for _, rows in [load(path)] for x, _ in rows] == ["factura está mal", "не могу войти"]
+    assert [x for x, _ in load(path)[0][1]] == ["factura está mal", "не могу войти"]
     path.write_bytes("text,label\nfactura está mal,cuenta\n".encode("cp1252"))
-    assert load(path)[1] == [("factura está mal", "cuenta")]
+    assert load(path)[0][1] == [("factura está mal", "cuenta")]
     bad = tmp_path / "bad.jsonl"
     bad.write_text("not json\n")
     for broken in (bad, tmp_path / "missing.csv"):
@@ -127,4 +128,36 @@ def test_shrink_keeps_meaning_parts():
 
 def test_unfamiliar_messages_go_to_big_ai(built):
     for text in ("do you have a student discount", "what are your hours on friday", "my dog ate the router"):
-        assert answer(built[0], text)[1] == "llm"
+        assert answer(built[0]["tasks"][0], text)[1] == "llm"
+
+
+def demo_rows():
+    return [json.loads(line) for line in subprocess.check_output([sys.executable, ROOT / "demo_data.py"], text=True).splitlines()]
+
+
+def test_several_tasks_and_skips_the_rest(tmp_path):
+    rows = demo_rows()
+    other = "Which team should take this?"
+    teams = {"billing": "money", "refund": "money", "bug": "engineering", "account": "support"}
+    rows += [{"system": other, "input": r["input"], "output": teams[r["output"]]} for r in rows]
+    rows += [{"system": "Write a reply.", "input": f"question {i}", "output": f"long answer {i}"} for i in range(200)]
+    path = tmp_path / "logs.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    bundle, results, skipped = build(path)
+    assert len(results) == 2 and len(skipped) == 1
+    save(bundle, tmp_path / "out")
+    tasks = {task["system"]: task for task in restore(tmp_path / "out")["tasks"]}
+    assert answer(tasks[SYSTEM], "reset my password")[0] == "account"
+    assert answer(tasks[other], "reset my password")[0] == "support"
+
+
+def test_records_without_a_model_then_builds(tmp_path):
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    log = tmp_path / "log.jsonl"
+    server = serve(State({"target": 0.95, "tasks": []}, run(upstream), log), 0)
+    url = run(server)
+    for r in demo_rows()[:150]:
+        assert ask(url, r["input"]) == ("upstream", "llm")
+    server.shutdown()
+    upstream.shutdown()
+    assert build(log)[1][0]["examples"] >= 100
