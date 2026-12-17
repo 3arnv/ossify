@@ -51,7 +51,7 @@ def make_handler(state):
             self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("X-Codecut-Tier", tier)
+            self.send_header("X-Ossify-Tier", tier)
             self.end_headers()
             self.wfile.write(data)
 
@@ -89,7 +89,7 @@ def make_handler(state):
                     checking = state.local % state.check_every == 0
             if label is not None and not checking:
                 state.counts[tier] += 1
-                body = {"object": "chat.completion", "model": f"codecut-{tier}",
+                body = {"object": "chat.completion", "model": f"ossify-{tier}",
                         "choices": [{"index": 0, "finish_reason": "stop",
                                      "message": {"role": "assistant", "content": label}}]}
                 return self.send(200, json.dumps(body).encode(), tier=tier)

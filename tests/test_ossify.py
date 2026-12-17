@@ -47,7 +47,7 @@ def ask(url, text, system=SYSTEM):
     body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]}
     request = urllib.request.Request(url + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
     with urllib.request.urlopen(request) as r:
-        return json.load(r)["choices"][0]["message"]["content"], r.headers["X-Codecut-Tier"]
+        return json.load(r)["choices"][0]["message"]["content"], r.headers["X-Ossify-Tier"]
 
 
 def test_accuracy_on_unseen(built):

@@ -17,7 +17,7 @@ def report(stats, total, args):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="codecut")
+    parser = argparse.ArgumentParser(prog="ossify")
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("scan", "build"):
         p = sub.add_parser(name)

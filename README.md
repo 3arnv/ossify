@@ -1,4 +1,4 @@
-# codecut
+# Ossify
 
 Cuts the cost of AI calls that sort text into categories: code first, a small model second, the big AI last.
 
