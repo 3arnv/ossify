@@ -8,7 +8,7 @@ Cuts the cost of AI calls that sort text into categories: code first, a small mo
 python3 ossify.pyz tickets.csv
 ```
 
-The CSV needs two columns: `input` (the message) and `output` (the label it got). It runs on your computer and sends nothing anywhere.
+The CSV needs two columns: `input` (the message) and `output` (the label it got). It runs on your computer and sends nothing anywhere. It saves `ossify_report.txt`, which holds only the summary numbers, so you can share it.
 
 ## From source
 

@@ -3,3 +3,4 @@ __pycache__/
 out/
 logs.jsonl
 demo.jsonl
+ossify_report.txt

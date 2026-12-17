@@ -94,6 +94,14 @@ def test_csv_gives_same_result_as_jsonl(built, tmp_path):
     assert build(path)[1] == built[1]
 
 
+def test_report_holds_no_messages(tmp_path):
+    (tmp_path / "logs.jsonl").write_text(subprocess.check_output([sys.executable, ROOT / "demo_data.py"], text=True))
+    subprocess.run([sys.executable, ROOT / "cli.py", "logs.jsonl"], cwd=tmp_path, check=True, capture_output=True)
+    text = (tmp_path / "ossify_report.txt").read_text()
+    assert "calls kept off the big AI" in text
+    assert "password" not in text
+
+
 def test_unfamiliar_messages_go_to_big_ai(built):
     for text in ("do you have a student discount", "what are your hours on friday", "my dog ate the router"):
         assert answer(built[0], text)[1] == "llm"
