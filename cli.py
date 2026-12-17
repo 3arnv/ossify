@@ -2,6 +2,7 @@ import argparse
 import sys
 from pathlib import Path
 
+import neural
 from core import build, restore, save, shrink
 from proxy import State, serve
 
@@ -40,6 +41,7 @@ def main():
         p.add_argument("--calls", type=int, default=100000)
         p.add_argument("--cost", type=float, default=0.002)
         p.add_argument("--out", default="out")
+        p.add_argument("--model", choices=("auto", "neural", "simple"), default="auto")
     sub.add_parser("shrink").add_argument("prompt")
     p = sub.add_parser("serve")
     p.add_argument("--shrink", action="store_true")
@@ -67,7 +69,12 @@ def main():
             print(f"no model yet: every call goes to the big AI and is saved to {args.log}")
             print(f"after a few hundred calls run: ossify build {args.log}")
         serve(State(bundle, args.upstream, args.log, shrink=args.shrink), args.port).serve_forever()
-    bundle, results, skipped = build(args.logs, args.target)
+    kind = args.model if args.model != "auto" else "neural" if neural.available() else "simple"
+    if kind == "neural" and not neural.available():
+        raise SystemExit("the neural model needs: pip install torch transformers")
+    if kind == "simple":
+        print("using the simple small model (pip install torch transformers for the better one)", file=sys.stderr)
+    bundle, results, skipped = build(args.logs, args.target, kind)
     report(results, skipped, args)
     if args.command == "build":
         save(bundle, args.out)

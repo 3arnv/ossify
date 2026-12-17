@@ -7,6 +7,8 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
+import neural
+
 
 def norm(text):
     return " ".join(re.findall(r"[\w']+", text.lower()))
@@ -153,10 +155,12 @@ def train_model(train, epochs=8, speed=15):
 
 
 def predict(model, text):
-    weights = model["weights"]
+    weights = model["vocab"] if "vocab" in model else model["weights"]
     words = norm(text).split()
     if not words or sum(w in weights for w in words) / len(words) < 0.8:
         return None, 0.0
+    if "vocab" in model:
+        return neural.guess(model["_net"], model["labels"], text)
     found = features(text)
     odds = softmax([weights[g] for g in found if g in weights], 1 / math.sqrt(len(found)))
     best = max(odds)
@@ -192,10 +196,16 @@ def unfit(rows):
         return "too many different answers, this only works for sorting into categories"
 
 
-def learn(system, rows, target, seed=0):
+def train_neural(train):
+    labels = sorted({y for _, y in train})
+    vocab = dict.fromkeys(word for x, _ in train for word in norm(x).split())
+    return {"labels": labels, "vocab": vocab, "_net": neural.train(train, labels)}
+
+
+def learn(system, rows, target, kind="simple", seed=0):
     train, check, test = split(rows, seed)
     rules = learn_rules(train, check, target)
-    model = train_model(train)
+    model = train_neural(train) if kind == "neural" else train_model(train)
     rest = [(x, y) for x, y in check if apply_rules(rules, x) is None]
     task = {"system": system, "rules": rules, "model": model, "threshold": pick_threshold(model, rest, target)}
     stats = {tier: [0, 0] for tier in ("code", "model", "llm")}
@@ -206,14 +216,14 @@ def learn(system, rows, target, seed=0):
     return task, {"examples": len(rows), "tested": len(test), "stats": stats}
 
 
-def build(path, target=0.95):
+def build(path, target=0.95, kind="simple"):
     tasks, results, skipped = [], [], []
     for system, rows in load(path):
         reason = unfit(rows)
         if reason:
             skipped.append((len(rows), reason))
             continue
-        task, result = learn(system, rows, target)
+        task, result = learn(system, rows, target, kind)
         tasks.append(task)
         results.append(result)
     if not tasks:
@@ -224,7 +234,13 @@ def build(path, target=0.95):
 def save(bundle, out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    tasks = [{**task, "rules": None} for task in bundle["tasks"]]
+    tasks = []
+    for number, task in enumerate(bundle["tasks"], 1):
+        model = {k: v for k, v in task["model"].items() if k != "_net"}
+        if "_net" in task["model"]:
+            model["folder"] = f"task{number}"
+            neural.store(task["model"]["_net"], out / model["folder"])
+        tasks.append({**task, "model": model, "rules": None})
     (out / "model.json").write_text(json.dumps({**bundle, "tasks": tasks}))
     lines = []
     for task in bundle["tasks"]:
@@ -241,4 +257,6 @@ def restore(out):
     exec((out / "rules.py").read_text(encoding="utf-8"), scope)
     for task in bundle["tasks"]:
         task["rules"] = scope["RULES"][task["system"]]
+        if "folder" in task["model"]:
+            task["model"]["_net"] = neural.fetch(out / task["model"]["folder"])
     return bundle

@@ -12,6 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import neural
 from core import answer, build, load, restore, save, shrink
 from demo_data import SYSTEM
 from proxy import State, serve
@@ -161,3 +162,15 @@ def test_records_without_a_model_then_builds(tmp_path):
     server.shutdown()
     upstream.shutdown()
     assert build(log)[1][0]["examples"] >= 100
+
+
+@pytest.mark.skipif(not (neural.available() and Path(neural.MODEL).is_dir()), reason="set OSSIFY_MODEL to a local model folder")
+def test_neural_model_saves_and_restores(tmp_path):
+    rows = demo_rows()[:400]
+    path = tmp_path / "logs.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    bundle = build(path, kind="neural")[0]
+    save(bundle, tmp_path / "out")
+    again = restore(tmp_path / "out")
+    for text in ("reset my password", "charged twice please help", "zzz qqq"):
+        assert answer(again["tasks"][0], text) == answer(bundle["tasks"][0], text)

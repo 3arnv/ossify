@@ -8,7 +8,15 @@ Cuts the cost of AI calls that sort text into categories: code first, a small mo
 python3 ossify.pyz tickets.csv
 ```
 
-The CSV needs two columns: `input` (the message) and `output` (the label it got). `text`/`message` and `label`/`tag`/`category` also work. It runs on your computer and sends nothing anywhere. It saves `ossify_report.txt`, which holds only the summary numbers, so you can share it.
+For the good small model, install these first. Without them a much weaker one is used.
+
+```
+pip install torch transformers
+```
+
+The first run downloads an open-source model (BAAI/bge-small-en-v1.5, MIT license, about 130 MB) from Hugging Face, then trains it on your examples. Without a graphics chip this takes about 10 minutes for 10,000 examples.
+
+The CSV needs two columns: `input` (the message) and `output` (the label it got). `text`/`message` and `label`/`tag`/`category` also work. It runs on your computer and sends none of your messages anywhere. It saves `ossify_report.txt`, which holds only the summary numbers, so you can share it.
 
 ## Shorten a prompt
 
@@ -42,7 +50,8 @@ Logs are one JSON object per line: `{"system": "...", "input": "...", "output": 
 `scan` and `build` run entirely on your computer. `serve` sends unhandled calls to your AI provider and saves them to `logs.jsonl`, which contains customer text.
 
 Limits:
-- The small model is a text classifier (logistic regression on words and letter groups), not a language model.
+- The small model is a fine-tuned open-source text model that picks a category. It does not write text.
+- The default model is English only. Set `OSSIFY_MODEL` to use another.
 - "Matched" means it agreed with the big AI, not that the big AI was right.
 - Only calls that pick a category. Calls where the AI writes a reply stay on the big AI.
 - Demo data is made up, so its numbers prove nothing about real tickets.
