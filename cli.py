@@ -2,7 +2,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from core import build, restore, save
+from core import build, restore, save, shrink
 from proxy import State, serve
 
 
@@ -32,18 +32,27 @@ def main():
         p.add_argument("--calls", type=int, default=100000)
         p.add_argument("--cost", type=float, default=0.002)
         p.add_argument("--out", default="out")
+    sub.add_parser("shrink").add_argument("prompt")
     p = sub.add_parser("serve")
+    p.add_argument("--shrink", action="store_true")
     p.add_argument("--out", default="out")
     p.add_argument("--upstream", default="https://api.openai.com/v1")
     p.add_argument("--port", type=int, default=8787)
     p.add_argument("--log", default="logs.jsonl")
     argv = sys.argv[1:]
-    if argv and argv[0] not in ("scan", "build", "serve", "-h", "--help"):
+    if argv and argv[0] not in ("scan", "build", "serve", "shrink", "-h", "--help"):
         argv = ["scan", *argv]
     args = parser.parse_args(argv)
+    if args.command == "shrink":
+        before = Path(args.prompt).read_text(encoding="utf-8-sig")
+        after = shrink(before)
+        print(after)
+        saved = 1 - len(after) / len(before) if before else 0
+        print(f"{len(before)} -> {len(after)} characters ({saved:.0%} shorter)", file=sys.stderr)
+        return
     if args.command == "serve":
         print(f"point your app at http://127.0.0.1:{args.port}/v1")
-        serve(State(restore(args.out), args.upstream, args.log), args.port).serve_forever()
+        serve(State(restore(args.out), args.upstream, args.log, shrink=args.shrink), args.port).serve_forever()
     bundle, stats, total = build(args.logs, args.target)
     report(stats, total, args)
     if args.command == "build":

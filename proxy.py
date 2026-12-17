@@ -5,11 +5,12 @@ import urllib.request
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from core import answer, norm
+from core import answer, norm, shrink
 
 
 class State:
-    def __init__(self, bundle, upstream, log, check_every=20):
+    def __init__(self, bundle, upstream, log, check_every=20, shrink=False):
+        self.shrink = shrink
         self.bundle, self.upstream, self.log, self.check_every = bundle, upstream.rstrip("/"), log, check_every
         self.lock = threading.Lock()
         self.recent = deque(maxlen=50)
@@ -40,6 +41,17 @@ def parse(body):
         return system, others[0]["content"]
     except (KeyError, TypeError):
         return None
+
+
+def shorten(raw):
+    try:
+        body = json.loads(raw)
+        for m in body["messages"]:
+            if m["role"] == "system" and isinstance(m["content"], str):
+                m["content"] = shrink(m["content"])
+        return json.dumps(body).encode()
+    except (ValueError, KeyError, TypeError):
+        return raw
 
 
 def make_handler(state):
@@ -93,7 +105,7 @@ def make_handler(state):
                         "choices": [{"index": 0, "finish_reason": "stop",
                                      "message": {"role": "assistant", "content": label}}]}
                 return self.send(200, json.dumps(body).encode(), tier=tier)
-            status, data, kind = self.forward(raw)
+            status, data, kind = self.forward(shorten(raw) if state.shrink else raw)
             state.counts["llm"] += 1
             if ours and status == 200:
                 try:

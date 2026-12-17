@@ -10,6 +10,14 @@ python3 ossify.pyz tickets.csv
 
 The CSV needs two columns: `input` (the message) and `output` (the label it got). `text`/`message` and `label`/`tag`/`category` also work. It runs on your computer and sends nothing anywhere. It saves `ossify_report.txt`, which holds only the summary numbers, so you can share it.
 
+## Shorten a prompt
+
+```
+python3 ossify.pyz shrink prompt.txt
+```
+
+Removes filler words and extra spacing. `serve --shrink` does the same to system prompts sent to the big AI. Test your answers before relying on it.
+
 ## From source
 
 ```

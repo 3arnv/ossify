@@ -12,7 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from core import answer, build, load, restore, save
+from core import answer, build, load, restore, save, shrink
 from demo_data import SYSTEM
 from proxy import State, serve
 
@@ -113,6 +113,16 @@ def test_messy_files(tmp_path):
     for broken in (bad, tmp_path / "missing.csv"):
         with pytest.raises(SystemExit):
             load(broken)
+
+
+def test_shrink_keeps_meaning_parts():
+    text = 'I would like you to please label the ticket.\n\n\n\nReply "please wait" in order to hold.\n```\nplease   keep\n```\n  - indented'
+    out = shrink(text)
+    assert out.startswith("label the ticket.")
+    assert '"please wait" to hold' in out
+    assert "please   keep" in out
+    assert "\n  - indented" in out
+    assert len(out) < len(text)
 
 
 def test_unfamiliar_messages_go_to_big_ai(built):

@@ -12,6 +12,30 @@ def norm(text):
     return " ".join(re.findall(r"[\w']+", text.lower()))
 
 
+FILLER = [
+    (r"\b(?:please|kindly)\s+", ""),
+    (r"\bi (?:would like|want|need) you to\s+", ""),
+    (r"\b(?:can|could|would) you\s+", ""),
+    (r"\bin order to\b", "to"),
+    (r"\bdue to the fact that\b", "because"),
+    (r"\bmake sure (?:that )?you\b", "you must"),
+    (r"\bat this point in time\b", "now"),
+    (r"\bthank you(?: (?:so|very) much)?[.!]?", ""),
+]
+
+
+def trim(part):
+    for pattern, new in FILLER:
+        part = re.sub(pattern, new, part, flags=re.I)
+    return re.sub(r"(?<=\S)[ \t]{2,}", " ", part)
+
+
+def shrink(text):
+    parts = re.split(r'(```.*?```|`[^`\n]*`|"[^"\n]*")', text, flags=re.S)
+    text = "".join(part if i % 2 else trim(part) for i, part in enumerate(parts))
+    return re.sub(r"\n{3,}", "\n\n", re.sub(r"[ \t]+\n", "\n", text)).strip()
+
+
 def grams(text):
     words = norm(text).split()
     return words + [f"{a} {b}" for a, b in zip(words, words[1:])]
