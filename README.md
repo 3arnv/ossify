@@ -2,6 +2,16 @@
 
 Cuts the cost of AI calls that sort text into categories: code first, a small model second, the big AI last.
 
+## Scan your own data
+
+```
+python3 ossify.pyz tickets.csv
+```
+
+The CSV needs two columns: `input` (the message) and `output` (the label it got). It runs on your computer and sends nothing anywhere.
+
+## From source
+
 ```
 python3 demo_data.py > demo.jsonl
 python3 cli.py scan demo.jsonl

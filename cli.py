@@ -1,4 +1,5 @@
 import argparse
+import sys
 
 from core import build, restore, save
 from proxy import State, serve
@@ -13,7 +14,7 @@ def report(stats, total, args):
         print(f"  {name:12} {n / total:5.0%}{match}")
     print(f"calls kept off the big AI: {free / total:.0%}")
     saved = free / total * args.calls * args.cost
-    print(f"estimated saving: ${saved:,.2f} a month at {args.calls:,} calls and ${args.cost} each")
+    print(f"estimated saving: ${saved:,.2f} a month at {args.calls:,} calls and ${args.cost} each (change with --calls and --cost)")
 
 
 def main():
@@ -31,7 +32,10 @@ def main():
     p.add_argument("--upstream", default="https://api.openai.com/v1")
     p.add_argument("--port", type=int, default=8787)
     p.add_argument("--log", default="logs.jsonl")
-    args = parser.parse_args()
+    argv = sys.argv[1:]
+    if argv and argv[0] not in ("scan", "build", "serve", "-h", "--help"):
+        argv = ["scan", *argv]
+    args = parser.parse_args(argv)
     if args.command == "serve":
         print(f"point your app at http://127.0.0.1:{args.port}/v1")
         serve(State(restore(args.out), args.upstream, args.log), args.port).serve_forever()

@@ -1,3 +1,4 @@
+import csv
 import json
 import math
 import random
@@ -15,8 +16,21 @@ def grams(text):
     return words + [f"{a} {b}" for a, b in zip(words, words[1:])]
 
 
+def read(path):
+    path = Path(path)
+    if path.suffix.lower() != ".csv":
+        return [json.loads(line) for line in path.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
+    with path.open(newline="", encoding="utf-8-sig") as f:
+        rows = [{(k or "").strip().lower(): v or "" for k, v in r.items()} for r in csv.DictReader(f)]
+    if rows and not {"input", "output"} <= rows[0].keys():
+        raise SystemExit("the CSV needs two columns named input and output")
+    return [r for r in rows if r["input"].strip() and r["output"].strip()]
+
+
 def load(path):
-    rows = [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    rows = read(path)
+    if not rows:
+        raise SystemExit("no examples found")
     system = Counter(r.get("system", "") for r in rows).most_common(1)[0][0]
     seen = {}
     for r in rows:

@@ -1,3 +1,4 @@
+import csv
 import json
 import subprocess
 import sys
@@ -81,6 +82,16 @@ def test_proxy_routes_and_falls_back(built, tmp_path):
     assert ask(url, "reset my password") == ("upstream", "llm")
     server.shutdown()
     upstream.shutdown()
+
+
+def test_csv_gives_same_result_as_jsonl(built, tmp_path):
+    lines = subprocess.check_output([sys.executable, ROOT / "demo_data.py"], text=True).splitlines()
+    path = tmp_path / "tickets.csv"
+    with path.open("w", newline="", encoding="utf-8-sig") as f:
+        writer = csv.writer(f)
+        writer.writerow(["Input", "Output"])
+        writer.writerows((r["input"], r["output"]) for r in map(json.loads, lines))
+    assert build(path)[1] == built[1]
 
 
 def test_unfamiliar_messages_go_to_big_ai(built):
