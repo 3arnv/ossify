@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ossify</title>
+<meta name="claude:search" content="Landing page for Ossify, an early tool that finds repeated AI calls that code or a small model could answer. It explains the three steps and how to try a scan.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f4f6f5;--ink:#15201d;--mute:#56655f;--line:#cfd8d4;--card:#fff;--accent:#0b6e5f;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101715;--ink:#e8efec;--mute:#9cada6;--line:#2b3a35;--card:#17211e;--accent:#4fd1b5;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101715;--ink:#e8efec;--mute:#9cada6;--line:#2b3a35;--card:#17211e;--accent:#4fd1b5;color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:40px 20px 64px}
+h1{font-size:clamp(32px,7vw,52px);line-height:1.1;letter-spacing:-.02em;margin:48px 0 16px;text-wrap:balance}
+h2{font-size:21px;margin:48px 0 12px}
+p{margin:0 0 12px}
+.brand{font-weight:700;color:var(--accent)}
+.lead{color:var(--mute);font-size:19px}
+ol{list-style:none;padding:0;margin:0;border-top:1px solid var(--line)}
+li{display:grid;grid-template-columns:120px 1fr;gap:16px;padding:14px 0;border-bottom:1px solid var(--line)}
+li b{color:var(--accent)}
+pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px;overflow-x:auto}
+.btn{display:inline-block;margin-top:12px;background:var(--accent);color:var(--bg);padding:11px 18px;border-radius:8px;text-decoration:none;font-weight:600}
+a:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+@media (max-width:480px){li{grid-template-columns:1fr;gap:4px}}
+</style>
+</head>
+<body>
+<main>
+<div class="brand">Ossify</div>
+<h1>Stop paying a big AI to do the same small job</h1>
+<p class="lead">Ossify reads your past AI calls and finds the ones that simple code or a small model could answer. It is an early prototype, built for sorting and tagging work such as support tickets.</p>
+<h2>Where each call goes</h2>
+<ol>
+<li><b>Code</b><span>Clear patterns become rules you can read.</span></li>
+<li><b>Small model</b><span>Familiar messages the rules miss.</span></li>
+<li><b>Big AI</b><span>Anything unfamiliar or unsure.</span></li>
+</ol>
+<h2>Try a scan on your own computer</h2>
+<p>You need Python and a CSV of at least 100 different examples with two columns, <code>input</code> and <code>output</code>.</p>
+<pre>python3 ossify.pyz tickets.csv</pre>
+<p>The scan sends nothing anywhere. It shows how often the cheaper options agreed with the big AI on examples they had not seen.</p>
+<a class="btn" href="mailto:arnavarvind4@gmail.com?subject=Ossify%20scan">Ask for the scanner</a>
+<p>arnavarvind4@gmail.com</p>
+</main>
+</body>
+</html>
