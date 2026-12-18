@@ -36,6 +36,24 @@ Point your app at `http://127.0.0.1:8787/v1`. Every call goes to your AI provide
 
 Each system prompt is its own task with its own rules and model. If one task's local answers stop matching, only that task switches back to the big AI.
 
+## Try it with no risk
+
+```
+python3 ossify.pyz serve --shadow
+```
+
+The big AI still answers every call. Ossify only checks what it would have answered and whether that matched. Open `http://127.0.0.1:8787/` to see the counts and the money it would have saved. Every disagreement is saved to `logs.jsonl.misses` so you can see what it got wrong.
+
+## Fix wrong answers
+
+Put corrected examples in a CSV with `input` and `output` columns:
+
+```
+python3 ossify.pyz build tickets.csv --fixes fixes.csv
+```
+
+A fix always wins over the same message in your other data. `serve --learn 500 --fixes fixes.csv` keeps them in every retraining. The scan report also lists the categories that get mixed up most, which are the first ones to fix or merge.
+
 ## Keep learning while it runs
 
 ```

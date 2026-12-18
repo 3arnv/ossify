@@ -211,3 +211,30 @@ def test_csv_built_model_still_routes(tmp_path):
     assert ask(url, "reset my password", "some other prompt")[0] == "account"
     server.shutdown()
     upstream.shutdown()
+
+
+def test_shadow_mode_never_answers_itself(built, tmp_path):
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    log = tmp_path / "log.jsonl"
+    state = State(built[0], run(upstream), log, check_every=1000, shadow=True)
+    server = serve(state, 0)
+    url = run(server)
+    assert ask(url, "reset my password") == ("upstream", "llm")
+    assert state.shadow_seen["code"][0] + state.shadow_seen["model"][0] >= 1
+    assert (tmp_path / "log.jsonl.misses").is_file()
+    with urllib.request.urlopen(url + "/") as r:
+        assert "shadow" in json.load(r)
+    server.shutdown()
+    upstream.shutdown()
+
+
+def test_fixes_beat_the_logs(tmp_path):
+    base = tmp_path / "logs.jsonl"
+    base.write_text(json.dumps({"input": "hello there", "output": "a"}) + "\n")
+    fixes = tmp_path / "fixes.csv"
+    fixes.write_text("input,output\nhello there,b\n")
+    assert load([base, fixes])[0][1] == [("hello there", "b")]
+
+
+def test_report_lists_mixed_up_categories(built):
+    assert isinstance(built[1][0]["confused"], list)

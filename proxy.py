@@ -11,9 +11,11 @@ from core import answer, build, norm, save, shrink
 
 
 class State:
-    def __init__(self, bundle, upstream, log, check_every=20, shrink=False, learn=None):
+    def __init__(self, bundle, upstream, log, check_every=20, shrink=False, learn=None, shadow=False, cost=0.002):
         self.shrink = shrink
         self.learn, self.fresh, self.building = learn, 0, False
+        self.shadow, self.cost = shadow, cost
+        self.shadow_seen = defaultdict(lambda: [0, 0])
         self.bundle, self.upstream, self.log, self.check_every = bundle, upstream.rstrip("/"), log, check_every
         self.lock = threading.Lock()
         self.tasks = {task["system"]: task for task in bundle["tasks"]}
@@ -21,6 +23,16 @@ class State:
         self.local = defaultdict(int)
         self.disabled = set()
         self.counts = {"code": 0, "model": 0, "llm": 0}
+
+    def shadow_note(self, tier, same):
+        with self.lock:
+            seen = self.shadow_seen[tier]
+            seen[0] += 1
+            seen[1] += same
+
+    def miss(self, text, local, big):
+        with self.lock, open(f"{self.log}.misses", "a") as f:
+            f.write(json.dumps({"input": text, "ossify": local, "big_ai": big}) + "\n")
 
     def match(self, system):
         if system in self.tasks:
@@ -41,7 +53,7 @@ class State:
 
     def relearn(self):
         try:
-            sources = [p for p in (self.learn.get("data"), self.log) if p and Path(p).is_file()]
+            sources = [p for p in (self.learn.get("data"), self.log, self.learn.get("fixes")) if p and Path(p).is_file()]
             print("learning from new calls, this runs in the background", file=sys.stderr, flush=True)
             bundle, results, _ = build(sources, self.bundle.get("target", 0.95), self.learn["kind"])
             save(bundle, self.learn["out"])
@@ -119,7 +131,12 @@ def make_handler(state):
                 return 502, b'{"error":"upstream unreachable"}', "application/json"
 
         def do_GET(self):
-            self.send(200, json.dumps({"tasks": len(state.tasks), "switched_off": len(state.disabled), **state.counts}).encode())
+            free = state.counts["code"] + state.counts["model"]
+            report = {"tasks": len(state.tasks), "switched_off": len(state.disabled), **state.counts,
+                      "saved_dollars": round(free * state.cost, 2)}
+            if state.shadow:
+                report["shadow"] = {t: {"would_answer": n, "agreed": k} for t, (n, k) in state.shadow_seen.items()}
+            self.send(200, json.dumps(report).encode())
 
         def do_POST(self):
             raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -133,6 +150,9 @@ def make_handler(state):
             label, tier, checking = None, "llm", False
             if system is not None and system not in state.disabled:
                 label, tier = answer(state.tasks[system], norm(task[1]))
+            shadow = None
+            if label is not None and state.shadow:
+                shadow, label = label, None
             if label is not None:
                 with state.lock:
                     state.local[system] += 1
@@ -151,6 +171,12 @@ def make_handler(state):
                     state.record(task[0] if system is None else system, task[1], output)
                     if checking:
                         state.compare(system, output == label)
+                        if output != label:
+                            state.miss(task[1], label, output)
+                    if shadow is not None:
+                        state.shadow_note(tier, output == shadow)
+                        if output != shadow:
+                            state.miss(task[1], shadow, output)
                 except (ValueError, KeyError, IndexError, AttributeError):
                     pass
             self.send(status, data, kind)

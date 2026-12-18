@@ -17,6 +17,9 @@ def report(results, skipped, args):
             n, right = stats[tier]
             match = f", matched your outputs {right / n:.0%}" if n and tier != "llm" else ""
             lines.append(f"  {name:12} {n / tested:5.0%}{match}")
+        if result["confused"]:
+            lines.append("  most mixed up (consider merging or fixing these):")
+            lines += [f"    {a} / {b}: {n}" for (a, b), n in result["confused"]]
         free += (stats["code"][0] + stats["model"][0]) / tested * result["examples"]
         total += result["examples"]
     for count, reason in skipped:
@@ -28,7 +31,7 @@ def report(results, skipped, args):
     text = "\n".join(lines) + "\n"
     print(text, end="")
     Path("ossify_report.txt").write_text(text)
-    print("saved ossify_report.txt (numbers only, none of your messages)")
+    print("saved ossify_report.txt (numbers and category names only, none of your messages)")
 
 
 def choose(model):
@@ -51,6 +54,7 @@ def main():
         p.add_argument("--cost", type=float, default=0.002)
         p.add_argument("--out", default="out")
         p.add_argument("--model", choices=("auto", "neural", "simple"), default="auto")
+        p.add_argument("--fixes", help="a file of corrected examples, these always win")
     sub.add_parser("shrink").add_argument("prompt")
     p = sub.add_parser("serve")
     p.add_argument("--shrink", action="store_true")
@@ -60,6 +64,9 @@ def main():
     p.add_argument("--log", default="logs.jsonl")
     p.add_argument("--learn", type=int, default=0, metavar="N", help="retrain in the background after every N new calls")
     p.add_argument("--data", help="your original examples file, kept in each retraining")
+    p.add_argument("--fixes", help="a file of corrected examples, these always win")
+    p.add_argument("--shadow", action="store_true", help="never answer, only report what would have been saved")
+    p.add_argument("--cost", type=float, default=0.002, help="price of one big AI call, for the savings counter")
     p.add_argument("--model", choices=("auto", "neural", "simple"), default="auto")
     argv = sys.argv[1:]
     if argv and argv[0] not in ("scan", "build", "serve", "shrink", "-h", "--help"):
@@ -80,11 +87,14 @@ def main():
             bundle = {"target": 0.95, "tasks": []}
             print(f"no model yet: every call goes to the big AI and is saved to {args.log}")
             print(f"after a few hundred calls run: ossify build {args.log}")
-        learn = {"every": args.learn, "data": args.data, "out": args.out, "kind": choose(args.model)} if args.learn else None
-        serve(State(bundle, args.upstream, args.log, shrink=args.shrink, learn=learn), args.port).serve_forever()
+        learn = {"every": args.learn, "data": args.data, "out": args.out, "kind": choose(args.model), "fixes": args.fixes} if args.learn else None
+        state = State(bundle, args.upstream, args.log, shrink=args.shrink, learn=learn, shadow=args.shadow, cost=args.cost)
+        if args.shadow:
+            print("shadow mode: the big AI answers everything, open the address above to see what would have been saved")
+        serve(state, args.port).serve_forever()
         return
     kind = choose(args.model)
-    bundle, results, skipped = build(args.logs, args.target, kind)
+    bundle, results, skipped = build([args.logs] + ([args.fixes] if args.fixes else []), args.target, kind)
     report(results, skipped, args)
     if args.command == "build":
         save(bundle, args.out)

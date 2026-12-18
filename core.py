@@ -212,11 +212,14 @@ def learn(system, rows, target, kind="simple", seed=0):
     rest = [(x, y) for x, y in check if apply_rules(rules, x) is None]
     task = {"system": system, "rules": rules, "model": model, "threshold": pick_threshold(model, rest, target)}
     stats = {tier: [0, 0] for tier in ("code", "model", "llm")}
+    wrong = Counter()
     for x, y in test:
         label, tier = answer(task, x)
         stats[tier][0] += 1
         stats[tier][1] += tier == "llm" or label == y
-    return task, {"examples": len(rows), "tested": len(test), "stats": stats}
+        if tier != "llm" and label != y:
+            wrong[tuple(sorted((label, y)))] += 1
+    return task, {"examples": len(rows), "tested": len(test), "stats": stats, "confused": wrong.most_common(5)}
 
 
 def build(path, target=0.95, kind="simple"):
