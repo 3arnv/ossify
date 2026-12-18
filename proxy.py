@@ -12,11 +12,12 @@ from core import answer, build, norm, save, shrink
 
 
 class State:
-    def __init__(self, bundle, upstream, log, check_every=20, shrink=False, learn=None, shadow=False, cost=0.002, cache=False, cap=False):
+    def __init__(self, bundle, upstream, log, check_every=20, shrink=False, learn=None, shadow=False, cost=0.002, cache=False, cap=False, price=None):
         self.shrink = shrink
         self.learn, self.fresh, self.building = learn, 0, False
         self.shadow, self.cost, self.cache, self.cap = shadow, cost, cache, cap
         self.memo = OrderedDict()
+        self.price, self.up_calls, self.tok_in, self.tok_out = price, 0, 0, 0
         self.shadow_seen = defaultdict(lambda: [0, 0])
         self.bundle, self.upstream, self.log, self.check_every = bundle, upstream.rstrip("/"), log, check_every
         self.lock = threading.Lock()
@@ -25,6 +26,22 @@ class State:
         self.local = defaultdict(int)
         self.disabled = set()
         self.counts = {"code": 0, "model": 0, "cache": 0, "llm": 0}
+
+    def usage(self, data):
+        try:
+            used = json.loads(data)["usage"]
+            tokens = (int(used.get("prompt_tokens", 0)), int(used.get("completion_tokens", 0)))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return
+        with self.lock:
+            self.up_calls += 1
+            self.tok_in += tokens[0]
+            self.tok_out += tokens[1]
+
+    def per_call(self):
+        if self.price and self.up_calls:
+            return (self.tok_in * self.price[0] + self.tok_out * self.price[1]) / 1e6 / self.up_calls
+        return self.cost
 
     def key(self, body, task):
         parts = [body.get("model"), body.get("temperature"), body.get("max_tokens"), task]
@@ -163,7 +180,9 @@ def make_handler(state):
                 return self.send(200, PAGE, "text/html")
             free = state.counts["code"] + state.counts["model"] + state.counts["cache"]
             report = {"tasks": len(state.tasks), "switched_off": len(state.disabled), **state.counts,
-                      "saved_dollars": round(free * state.cost, 2)}
+                      "cost_per_call": round(state.per_call(), 5),
+                      "cost_source": "measured" if state.price and state.up_calls else "estimate",
+                      "saved_dollars": round(free * state.per_call(), 4)}
             if state.shadow:
                 report["shadow"] = {t: {"would_answer": n, "agreed": k} for t, (n, k) in state.shadow_seen.items()}
             self.send(200, json.dumps(report).encode())
@@ -205,6 +224,8 @@ def make_handler(state):
             if status == 400 and capped is not out:
                 status, data, kind = self.forward(out)
             state.counts["llm"] += 1
+            if status == 200:
+                state.usage(data)
             if key is not None and status == 200:
                 state.remember(key, data, kind)
             if task and status == 200:

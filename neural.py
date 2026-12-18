@@ -86,6 +86,12 @@ def train(rows, labels, say=lambda text: print(text, file=sys.stderr, flush=True
     return tokenizer, base, head.eval(), inputs
 
 
+def familiar(net, cut, text):
+    import torch
+    with LOCK, torch.no_grad():
+        return float(closeness(net[3], [text])[0]) >= cut
+
+
 def guess(net, labels, text, cut=None):
     import torch
     tokenizer, base, head, seen = net

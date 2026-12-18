@@ -4,3 +4,4 @@ out/
 logs.jsonl
 demo.jsonl
 ossify_report.txt
+ossify_report.html

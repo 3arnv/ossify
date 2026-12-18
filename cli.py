@@ -1,10 +1,33 @@
 import argparse
+import html
 import sys
 from pathlib import Path
 
 import neural
 from core import build, restore, save, shrink
 from proxy import State, serve
+
+
+def page(results, skipped, share, args):
+    saved = share * args.calls * args.cost
+    blocks = []
+    for number, result in enumerate(results, 1):
+        stats, tested = result["stats"], result["tested"]
+        rows = "".join(
+            f"<tr><td>{name}</td><td>{stats[tier][0] / tested:.0%}</td><td>{f'{stats[tier][1] / stats[tier][0]:.0%}' if stats[tier][0] and tier != 'llm' else ''}</td></tr>"
+            for tier, name in (("code", "Code rules"), ("model", "Small model"), ("llm", "Big AI")))
+        mixed = "".join(f"<li>{html.escape(a)} / {html.escape(b)}: {n}</li>" for (a, b), n in result["confused"])
+        blocks.append(f"<h2>Task {number}</h2><p>{result['examples']:,} examples, tested on {tested:,} it had not seen.</p>"
+                      f"<table><tr><th>Who answered</th><th>Share</th><th>Matched your outputs</th></tr>{rows}</table>"
+                      + (f"<p>Most mixed up categories:</p><ul>{mixed}</ul>" if mixed else ""))
+    left = "".join(f"<p>Left on the big AI: {n:,} examples ({html.escape(reason)}).</p>" for n, reason in skipped)
+    return ("<!doctype html><meta charset=utf-8><title>Ossify report</title>"
+            "<style>body{font:16px system-ui;max-width:38rem;margin:3rem auto;padding:0 1rem;color:#222}"
+            "table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:.4rem;text-align:left}"
+            ".big{font-size:2.6rem;font-weight:700}</style>"
+            f"<h1>Ossify report</h1><div class=big>{share:.0%}</div><p>of calls could be kept off the big AI.</p>"
+            f"<p>Estimated saving: <b>${saved:,.2f} a month</b> at {args.calls:,} calls and ${args.cost} each.</p>"
+            f"{''.join(blocks)}{left}<p><small>Numbers and category names only. None of your messages are in this file.</small></p>")
 
 
 def report(results, skipped, args):
@@ -31,7 +54,8 @@ def report(results, skipped, args):
     text = "\n".join(lines) + "\n"
     print(text, end="")
     Path("ossify_report.txt").write_text(text)
-    print("saved ossify_report.txt (numbers and category names only, none of your messages)")
+    Path("ossify_report.html").write_text(page(results, skipped, share, args), encoding="utf-8")
+    print("saved ossify_report.txt and ossify_report.html (numbers and category names only, none of your messages)")
 
 
 def choose(model):
@@ -67,6 +91,8 @@ def main():
     p.add_argument("--fixes", help="a file of corrected examples, these always win")
     p.add_argument("--shadow", action="store_true", help="never answer, only report what would have been saved")
     p.add_argument("--cost", type=float, default=0.002, help="price of one big AI call, for the savings counter")
+    p.add_argument("--price-in", type=float, help="your AI provider's price per million input tokens, to measure real savings")
+    p.add_argument("--price-out", type=float, help="your AI provider's price per million output tokens")
     p.add_argument("--cache", action="store_true", help="answer exact repeats of any call from memory")
     p.add_argument("--cap-output", action="store_true", help="limit big AI replies to label length on sorting tasks")
     p.add_argument("--model", choices=("auto", "neural", "simple"), default="auto")
@@ -91,7 +117,8 @@ def main():
             print(f"no model yet: every call goes to the big AI and is saved to {args.log}")
             print(f"after a few hundred calls run: ossify build {args.log}")
         learn = {"every": args.learn, "data": args.data, "out": args.out, "kind": choose(args.model), "fixes": args.fixes} if args.learn else None
-        state = State(bundle, args.upstream, args.log, shrink=args.shrink, learn=learn, shadow=args.shadow, cost=args.cost, cache=args.cache, cap=args.cap_output)
+        state = State(bundle, args.upstream, args.log, shrink=args.shrink, learn=learn, shadow=args.shadow, cost=args.cost, cache=args.cache, cap=args.cap_output,
+                      price=(args.price_in, args.price_out) if args.price_in is not None and args.price_out is not None else None)
         if args.shadow:
             print("shadow mode: the big AI answers everything, open the address above to see what would have been saved")
         serve(state, args.port).serve_forever()

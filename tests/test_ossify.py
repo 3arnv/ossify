@@ -26,7 +26,7 @@ class Fake(BaseHTTPRequestHandler):
 
     def do_POST(self):
         Fake.seen = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        data = json.dumps({"choices": [{"message": {"content": self.reply}}]}).encode()
+        data = json.dumps({"choices": [{"message": {"content": self.reply}}], "usage": {"prompt_tokens": 1000, "completion_tokens": 10}}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -102,6 +102,8 @@ def test_report_holds_no_messages(tmp_path):
     text = (tmp_path / "ossify_report.txt").read_text()
     assert "calls kept off the big AI" in text
     assert "password" not in text
+    page = (tmp_path / "ossify_report.html").read_text()
+    assert "Ossify report" in page and "password" not in page
 
 
 def test_messy_files(tmp_path):
@@ -251,5 +253,21 @@ def test_cache_repeats_and_cap_output(built, tmp_path):
     assert state.counts["cache"] == 1
     with urllib.request.urlopen(url + "/dashboard") as r:
         assert b"Ossify" in r.read()
+    server.shutdown()
+    upstream.shutdown()
+
+
+def test_measures_real_cost(built, tmp_path):
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    state = State(built[0], run(upstream), tmp_path / "log.jsonl", check_every=1000, price=(1.0, 2.0))
+    server = serve(state, 0)
+    url = run(server)
+    ask(url, "zzz qqq")
+    assert ask(url, "reset my password")[0] == "account"
+    with urllib.request.urlopen(url + "/") as r:
+        report = json.load(r)
+    assert report["cost_source"] == "measured"
+    assert abs(report["cost_per_call"] - 0.00102) < 1e-9
+    assert report["saved_dollars"] == 0.001
     server.shutdown()
     upstream.shutdown()

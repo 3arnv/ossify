@@ -64,6 +64,8 @@ python3 ossify.pyz serve --cache --cap-output --shrink
 - `--cap-output` limits the big AI's answer on sorting tasks to the length of your longest category name, so it cannot ramble. If your AI provider rejects the limit, the call is sent again without it.
 - `--shrink` removes filler from system prompts.
 - Open `http://127.0.0.1:8787/dashboard` to watch the numbers live.
+- `--price-in 2.5 --price-out 10` (dollars per million tokens, from your AI provider's price list) makes the savings counter use your real average call cost instead of a guess.
+- `scan` also writes `ossify_report.html`, a one-page summary you can forward. It holds only numbers and category names.
 - To sit in front of OpenRouter or any other OpenAI-style service, pass its address: `--upstream https://openrouter.ai/api/v1`.
 
 ## Other languages

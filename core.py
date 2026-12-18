@@ -182,7 +182,10 @@ def pick_threshold(model, check, target, min_hits=10):
 def answer(task, text):
     label = apply_rules(task["rules"], text)
     if label is not None:
-        return label, "code"
+        model = task["model"]
+        if model.get("cut") is None or "_net" not in model or neural.familiar(model["_net"], model["cut"], text):
+            return label, "code"
+        return None, "llm"
     if task["threshold"] is not None:
         label, conf = predict(task["model"], text)
         if label is not None and conf >= task["threshold"]:
