@@ -82,8 +82,9 @@ def read(path):
     return [{"input": r[given], "output": r[wanted]} for r in rows if r[given].strip() and r[wanted].strip()]
 
 
-def load(path):
-    rows = read(path)
+def load(paths):
+    paths = paths if isinstance(paths, (list, tuple)) else [paths]
+    rows = [row for path in paths for row in read(path)]
     if not rows:
         raise SystemExit("no examples found")
     tasks = defaultdict(dict)

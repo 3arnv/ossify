@@ -1,16 +1,19 @@
 import json
+import sys
 import threading
 import urllib.error
 import urllib.request
 from collections import defaultdict, deque
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from core import answer, norm, shrink
+from core import answer, build, norm, save, shrink
 
 
 class State:
-    def __init__(self, bundle, upstream, log, check_every=20, shrink=False):
+    def __init__(self, bundle, upstream, log, check_every=20, shrink=False, learn=None):
         self.shrink = shrink
+        self.learn, self.fresh, self.building = learn, 0, False
         self.bundle, self.upstream, self.log, self.check_every = bundle, upstream.rstrip("/"), log, check_every
         self.lock = threading.Lock()
         self.tasks = {task["system"]: task for task in bundle["tasks"]}
@@ -19,9 +22,42 @@ class State:
         self.disabled = set()
         self.counts = {"code": 0, "model": 0, "llm": 0}
 
+    def match(self, system):
+        if system in self.tasks:
+            return system
+        if len(self.tasks) == 1 and "" in self.tasks:
+            return ""
+
     def record(self, system, text, output):
         with self.lock, open(self.log, "a") as f:
             f.write(json.dumps({"system": system, "input": text, "output": output}) + "\n")
+        if self.learn and self.learn["every"]:
+            with self.lock:
+                self.fresh += 1
+                start = self.fresh >= self.learn["every"] and not self.building
+                self.building = self.building or start
+            if start:
+                threading.Thread(target=self.relearn, daemon=True).start()
+
+    def relearn(self):
+        try:
+            sources = [p for p in (self.learn.get("data"), self.log) if p and Path(p).is_file()]
+            print("learning from new calls, this runs in the background", file=sys.stderr, flush=True)
+            bundle, results, _ = build(sources, self.bundle.get("target", 0.95), self.learn["kind"])
+            save(bundle, self.learn["out"])
+            with self.lock:
+                self.bundle = bundle
+                self.tasks = {task["system"]: task for task in bundle["tasks"]}
+                self.disabled.clear()
+                self.recent.clear()
+            handled = [(r["stats"]["code"][0] + r["stats"]["model"][0]) / r["tested"] for r in results]
+            print(f"learned: {len(bundle['tasks'])} task(s) updated, share handled {', '.join(f'{h:.0%}' for h in handled)}", file=sys.stderr, flush=True)
+        except (SystemExit, Exception) as e:
+            print(f"not learned yet: {e}", file=sys.stderr, flush=True)
+        finally:
+            with self.lock:
+                self.fresh = 0
+                self.building = False
 
     def compare(self, system, same):
         with self.lock:
@@ -93,9 +129,9 @@ def make_handler(state):
                 task = parse(json.loads(raw))
             except ValueError:
                 task = None
-            system = task[0] if task else None
+            system = state.match(task[0]) if task else None
             label, tier, checking = None, "llm", False
-            if system in state.tasks and system not in state.disabled:
+            if system is not None and system not in state.disabled:
                 label, tier = answer(state.tasks[system], norm(task[1]))
             if label is not None:
                 with state.lock:
@@ -112,7 +148,7 @@ def make_handler(state):
             if task and status == 200:
                 try:
                     output = json.loads(data)["choices"][0]["message"]["content"].strip()
-                    state.record(task[0], task[1], output)
+                    state.record(task[0] if system is None else system, task[1], output)
                     if checking:
                         state.compare(system, output == label)
                 except (ValueError, KeyError, IndexError, AttributeError):

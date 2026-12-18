@@ -31,6 +31,15 @@ def report(results, skipped, args):
     print("saved ossify_report.txt (numbers only, none of your messages)")
 
 
+def choose(model):
+    kind = model if model != "auto" else "neural" if neural.available() else "simple"
+    if kind == "neural" and not neural.available():
+        raise SystemExit("the neural model needs: pip install torch transformers")
+    if kind == "simple":
+        print("using the simple small model (pip install torch transformers for the better one)", file=sys.stderr)
+    return kind
+
+
 def main():
     parser = argparse.ArgumentParser(prog="ossify")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -49,6 +58,9 @@ def main():
     p.add_argument("--upstream", default="https://api.openai.com/v1")
     p.add_argument("--port", type=int, default=8787)
     p.add_argument("--log", default="logs.jsonl")
+    p.add_argument("--learn", type=int, default=0, metavar="N", help="retrain in the background after every N new calls")
+    p.add_argument("--data", help="your original examples file, kept in each retraining")
+    p.add_argument("--model", choices=("auto", "neural", "simple"), default="auto")
     argv = sys.argv[1:]
     if argv and argv[0] not in ("scan", "build", "serve", "shrink", "-h", "--help"):
         argv = ["scan", *argv]
@@ -68,12 +80,10 @@ def main():
             bundle = {"target": 0.95, "tasks": []}
             print(f"no model yet: every call goes to the big AI and is saved to {args.log}")
             print(f"after a few hundred calls run: ossify build {args.log}")
-        serve(State(bundle, args.upstream, args.log, shrink=args.shrink), args.port).serve_forever()
-    kind = args.model if args.model != "auto" else "neural" if neural.available() else "simple"
-    if kind == "neural" and not neural.available():
-        raise SystemExit("the neural model needs: pip install torch transformers")
-    if kind == "simple":
-        print("using the simple small model (pip install torch transformers for the better one)", file=sys.stderr)
+        learn = {"every": args.learn, "data": args.data, "out": args.out, "kind": choose(args.model)} if args.learn else None
+        serve(State(bundle, args.upstream, args.log, shrink=args.shrink, learn=learn), args.port).serve_forever()
+        return
+    kind = choose(args.model)
     bundle, results, skipped = build(args.logs, args.target, kind)
     report(results, skipped, args)
     if args.command == "build":

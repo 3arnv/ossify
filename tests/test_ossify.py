@@ -174,3 +174,40 @@ def test_neural_model_saves_and_restores(tmp_path):
     again = restore(tmp_path / "out")
     for text in ("reset my password", "charged twice please help", "zzz qqq"):
         assert answer(again["tasks"][0], text) == answer(bundle["tasks"][0], text)
+
+
+def test_learns_while_running(tmp_path):
+    import time
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    log = tmp_path / "log.jsonl"
+    learn = {"every": 150, "data": None, "out": tmp_path / "out", "kind": "simple"}
+    state = State({"target": 0.95, "tasks": []}, run(upstream), log, learn=learn)
+    server = serve(state, 0)
+    url = run(server)
+    rows = demo_rows()
+    for r in rows[:150]:
+        ask(url, r["input"])
+    for _ in range(100):
+        if state.tasks:
+            break
+        time.sleep(0.2)
+    assert SYSTEM in state.tasks
+    assert (tmp_path / "out" / "model.json").is_file()
+    assert ask(url, "reset my password")[1] in ("code", "model", "llm")
+    server.shutdown()
+    upstream.shutdown()
+
+
+def test_csv_built_model_still_routes(tmp_path):
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    path = tmp_path / "tickets.csv"
+    with path.open("w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["input", "output"])
+        writer.writerows((r["input"], r["output"]) for r in demo_rows())
+    bundle = build(path)[0]
+    server = serve(State(bundle, run(upstream), tmp_path / "log.jsonl", check_every=1000), 0)
+    url = run(server)
+    assert ask(url, "reset my password", "some other prompt")[0] == "account"
+    server.shutdown()
+    upstream.shutdown()
