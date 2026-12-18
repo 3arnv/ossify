@@ -36,6 +36,14 @@ Point your app at `http://127.0.0.1:8787/v1`. Every call goes to your AI provide
 
 Each system prompt is its own task with its own rules and model. If one task's local answers stop matching, only that task switches back to the big AI.
 
+## Keep learning while it runs
+
+```
+python3 ossify.pyz serve --learn 500 --data tickets.csv
+```
+
+After every 500 new calls it retrains in the background on your examples plus the calls the big AI answered, then switches to the new version. Retraining a neural model takes minutes to tens of minutes and uses the computer's processor meanwhile.
+
 ## From source
 
 ```
