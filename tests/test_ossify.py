@@ -25,7 +25,7 @@ class Fake(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        self.rfile.read(int(self.headers["Content-Length"]))
+        Fake.seen = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         data = json.dumps({"choices": [{"message": {"content": self.reply}}]}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(data)))
@@ -238,3 +238,18 @@ def test_fixes_beat_the_logs(tmp_path):
 
 def test_report_lists_mixed_up_categories(built):
     assert isinstance(built[1][0]["confused"], list)
+
+
+def test_cache_repeats_and_cap_output(built, tmp_path):
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    state = State(built[0], run(upstream), tmp_path / "log.jsonl", check_every=1000, cache=True, cap=True)
+    server = serve(state, 0)
+    url = run(server)
+    assert ask(url, "zzz qqq") == ("upstream", "llm")
+    assert Fake.seen["max_tokens"] == 16
+    assert ask(url, "zzz qqq") == ("upstream", "cache")
+    assert state.counts["cache"] == 1
+    with urllib.request.urlopen(url + "/dashboard") as r:
+        assert b"Ossify" in r.read()
+    server.shutdown()
+    upstream.shutdown()

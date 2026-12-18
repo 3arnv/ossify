@@ -54,6 +54,22 @@ python3 ossify.pyz build tickets.csv --fixes fixes.csv
 
 A fix always wins over the same message in your other data. `serve --learn 500 --fixes fixes.csv` keeps them in every retraining. The scan report also lists the categories that get mixed up most, which are the first ones to fix or merge.
 
+## More ways to save
+
+```
+python3 ossify.pyz serve --cache --cap-output --shrink
+```
+
+- `--cache` answers an exact repeat of any call from memory, including calls where the AI writes a reply. Leave it off if you want a different reply each time.
+- `--cap-output` limits the big AI's answer on sorting tasks to the length of your longest category name, so it cannot ramble. If your AI provider rejects the limit, the call is sent again without it.
+- `--shrink` removes filler from system prompts.
+- Open `http://127.0.0.1:8787/dashboard` to watch the numbers live.
+- To sit in front of OpenRouter or any other OpenAI-style service, pass its address: `--upstream https://openrouter.ai/api/v1`.
+
+## Other languages
+
+The default model is English only. For other languages set `OSSIFY_MODEL` to a multilingual model, for example `BAAI/bge-m3`. This has not been tested here.
+
 ## Keep learning while it runs
 
 ```

@@ -1,9 +1,10 @@
+import hashlib
 import json
 import sys
 import threading
 import urllib.error
 import urllib.request
-from collections import defaultdict, deque
+from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -11,10 +12,11 @@ from core import answer, build, norm, save, shrink
 
 
 class State:
-    def __init__(self, bundle, upstream, log, check_every=20, shrink=False, learn=None, shadow=False, cost=0.002):
+    def __init__(self, bundle, upstream, log, check_every=20, shrink=False, learn=None, shadow=False, cost=0.002, cache=False, cap=False):
         self.shrink = shrink
         self.learn, self.fresh, self.building = learn, 0, False
-        self.shadow, self.cost = shadow, cost
+        self.shadow, self.cost, self.cache, self.cap = shadow, cost, cache, cap
+        self.memo = OrderedDict()
         self.shadow_seen = defaultdict(lambda: [0, 0])
         self.bundle, self.upstream, self.log, self.check_every = bundle, upstream.rstrip("/"), log, check_every
         self.lock = threading.Lock()
@@ -22,7 +24,30 @@ class State:
         self.recent = defaultdict(lambda: deque(maxlen=50))
         self.local = defaultdict(int)
         self.disabled = set()
-        self.counts = {"code": 0, "model": 0, "llm": 0}
+        self.counts = {"code": 0, "model": 0, "cache": 0, "llm": 0}
+
+    def key(self, body, task):
+        parts = [body.get("model"), body.get("temperature"), body.get("max_tokens"), task]
+        return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
+
+    def remember(self, key, data, kind):
+        with self.lock:
+            self.memo[key] = (data, kind)
+            while len(self.memo) > 5000:
+                self.memo.popitem(last=False)
+
+    def capped(self, raw, system):
+        if not self.cap or system is None:
+            return raw
+        try:
+            body = json.loads(raw)
+            if "max_tokens" in body or "max_completion_tokens" in body:
+                return raw
+            longest = max(len(label) for label in self.tasks[system]["model"]["labels"])
+            body["max_tokens"] = max(16, longest + 4)
+            return json.dumps(body).encode()
+        except (ValueError, KeyError, TypeError):
+            return raw
 
     def shadow_note(self, tier, same):
         with self.lock:
@@ -79,6 +104,9 @@ class State:
                 self.disabled.add(system)
 
 
+PAGE = b"""<!doctype html><meta charset=utf-8><title>Ossify</title><body style="font:16px system-ui;max-width:32rem;margin:3rem auto"><h1>Ossify</h1><pre id=o>loading</pre><script>async function t(){try{const r=await(await fetch('/')).json();o.textContent=JSON.stringify(r,null,2)}catch(e){o.textContent='cannot reach Ossify'}}t();setInterval(t,2000)</script>"""
+
+
 def parse(body):
     try:
         messages = body["messages"]
@@ -131,7 +159,9 @@ def make_handler(state):
                 return 502, b'{"error":"upstream unreachable"}', "application/json"
 
         def do_GET(self):
-            free = state.counts["code"] + state.counts["model"]
+            if self.path.rstrip("/") == "/dashboard":
+                return self.send(200, PAGE, "text/html")
+            free = state.counts["code"] + state.counts["model"] + state.counts["cache"]
             report = {"tasks": len(state.tasks), "switched_off": len(state.disabled), **state.counts,
                       "saved_dollars": round(free * state.cost, 2)}
             if state.shadow:
@@ -143,9 +173,10 @@ def make_handler(state):
             if not self.path.endswith("/chat/completions"):
                 return self.send(404, b'{"error":"not found"}')
             try:
-                task = parse(json.loads(raw))
+                body = json.loads(raw)
+                task = parse(body)
             except ValueError:
-                task = None
+                body = task = None
             system = state.match(task[0]) if task else None
             label, tier, checking = None, "llm", False
             if system is not None and system not in state.disabled:
@@ -163,8 +194,19 @@ def make_handler(state):
                         "choices": [{"index": 0, "finish_reason": "stop",
                                      "message": {"role": "assistant", "content": label}}]}
                 return self.send(200, json.dumps(body).encode(), tier=tier)
-            status, data, kind = self.forward(shorten(raw) if state.shrink else raw)
+            key = state.key(body, task) if state.cache and not state.shadow and task else None
+            if key is not None and key in state.memo:
+                state.counts["cache"] += 1
+                data, kind = state.memo[key]
+                return self.send(200, data, kind, tier="cache")
+            out = shorten(raw) if state.shrink else raw
+            capped = state.capped(out, system)
+            status, data, kind = self.forward(capped)
+            if status == 400 and capped is not out:
+                status, data, kind = self.forward(out)
             state.counts["llm"] += 1
+            if key is not None and status == 200:
+                state.remember(key, data, kind)
             if task and status == 200:
                 try:
                     output = json.loads(data)["choices"][0]["message"]["content"].strip()

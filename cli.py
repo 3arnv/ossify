@@ -67,6 +67,8 @@ def main():
     p.add_argument("--fixes", help="a file of corrected examples, these always win")
     p.add_argument("--shadow", action="store_true", help="never answer, only report what would have been saved")
     p.add_argument("--cost", type=float, default=0.002, help="price of one big AI call, for the savings counter")
+    p.add_argument("--cache", action="store_true", help="answer exact repeats of any call from memory")
+    p.add_argument("--cap-output", action="store_true", help="limit big AI replies to label length on sorting tasks")
     p.add_argument("--model", choices=("auto", "neural", "simple"), default="auto")
     argv = sys.argv[1:]
     if argv and argv[0] not in ("scan", "build", "serve", "shrink", "-h", "--help"):
@@ -81,6 +83,7 @@ def main():
         return
     if args.command == "serve":
         print(f"point your app at http://127.0.0.1:{args.port}/v1")
+        print(f"live numbers: http://127.0.0.1:{args.port}/dashboard")
         if (Path(args.out) / "model.json").is_file():
             bundle = restore(args.out)
         else:
@@ -88,7 +91,7 @@ def main():
             print(f"no model yet: every call goes to the big AI and is saved to {args.log}")
             print(f"after a few hundred calls run: ossify build {args.log}")
         learn = {"every": args.learn, "data": args.data, "out": args.out, "kind": choose(args.model), "fixes": args.fixes} if args.learn else None
-        state = State(bundle, args.upstream, args.log, shrink=args.shrink, learn=learn, shadow=args.shadow, cost=args.cost)
+        state = State(bundle, args.upstream, args.log, shrink=args.shrink, learn=learn, shadow=args.shadow, cost=args.cost, cache=args.cache, cap=args.cap_output)
         if args.shadow:
             print("shadow mode: the big AI answers everything, open the address above to see what would have been saved")
         serve(state, args.port).serve_forever()
