@@ -5,3 +5,10 @@ logs.jsonl
 demo.jsonl
 ossify_report.txt
 ossify_report.html
+*.csv
+*.jsonl
+logs.jsonl*
+fixes.*
+.env
+*.pt
+*.safetensors
