@@ -247,5 +247,5 @@ def make_handler(state):
     return Handler
 
 
-def serve(state, port=8787):
-    return ThreadingHTTPServer(("127.0.0.1", port), make_handler(state))
+def serve(state, port=8787, host="127.0.0.1"):
+    return ThreadingHTTPServer((host, port), make_handler(state))

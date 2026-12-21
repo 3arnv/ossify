@@ -271,3 +271,14 @@ def test_measures_real_cost(built, tmp_path):
     assert report["saved_dollars"] == 0.001
     server.shutdown()
     upstream.shutdown()
+
+
+def test_prepare_chat_logs(tmp_path):
+    rows = [json.loads(line) for line in (ROOT / "demo.jsonl").read_text().splitlines()[:150]]
+    src = tmp_path / "logs.jsonl"
+    src.write_text("".join(json.dumps({"messages": [{"role": "system", "content": r["system"]}, {"role": "user", "content": r["input"]}, {"role": "assistant", "content": r["output"]}]}) + "\n" for r in rows))
+    out = tmp_path / "t.csv"
+    subprocess.run([sys.executable, str(ROOT / "cli.py"), "prepare", str(src), "--out", str(out)], check=True, capture_output=True)
+    got = list(csv.DictReader(out.open()))
+    assert len(got) == 150 and got[0]["system"] == rows[0]["system"] and got[0]["output"] == rows[0]["output"]
+    assert load(out)[0][0] == rows[0]["system"]

@@ -79,7 +79,8 @@ def read(path):
     wanted = pick(rows[0], ("output", "label", "tag", "category"))
     if not given or not wanted:
         raise SystemExit("the CSV needs two columns named input and output")
-    return [{"input": r[given], "output": r[wanted]} for r in rows if r[given].strip() and r[wanted].strip()]
+    system = pick(rows[0], ("system", "system_prompt", "system prompt", "instructions"))
+    return [{"system": r[system] if system else "", "input": r[given], "output": r[wanted]} for r in rows if r[given].strip() and r[wanted].strip()]
 
 
 def load(paths):
