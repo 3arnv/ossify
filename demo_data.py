@@ -12,10 +12,18 @@ OPEN = ["hi", "hello", "hey team", "urgent", "quick one", "so", "ugh", ""]
 END = ["please help", "thanks", "since monday", "again", "on my phone", "for our company", "asap", "can you check", ""]
 EXTRA = ["", "i tried twice", "my boss is asking", "this started today", "i use the pro plan", "on the web version"]
 
-random.seed(1)
-for _ in range(1500):
-    label = random.choice(list(PARTS))
-    words = [random.choice(OPEN), random.choice(PARTS[label]), random.choice(EXTRA), random.choice(END)]
-    if random.random() < 0.15:
-        words.insert(2, "also " + random.choice(PARTS[random.choice(list(PARTS))]))
-    print(json.dumps({"system": SYSTEM, "input": " ".join(w for w in words if w), "output": label}))
+
+def rows(count=1500):
+    pick, made = random.Random(1), []
+    for _ in range(count):
+        label = pick.choice(list(PARTS))
+        words = [pick.choice(OPEN), pick.choice(PARTS[label]), pick.choice(EXTRA), pick.choice(END)]
+        if pick.random() < 0.15:
+            words.insert(2, "also " + pick.choice(PARTS[pick.choice(list(PARTS))]))
+        made.append({"system": SYSTEM, "input": " ".join(w for w in words if w), "output": label})
+    return made
+
+
+if __name__ == "__main__":
+    for row in rows():
+        print(json.dumps(row))

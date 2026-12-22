@@ -1,251 +1,498 @@
 import hashlib
+import http.client
 import json
+import math
+import os
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections import OrderedDict, defaultdict, deque
-from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
-from core import answer, build, norm, save, shrink
+import formats
+from core import NO_SYSTEM, answer, build, canon, save, shrink, stamp, swap
+from pages import DASHBOARD
+
+OPENAI, ANTHROPIC = "https://api.openai.com/v1", "https://api.anthropic.com/v1"
+HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "expect", "accept-encoding", "proxy-authorization", "proxy-connection"}
+TRIAL = 20
+
+
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+OPENER = urllib.request.build_opener(Stay)
+
+
+def say(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def failing(checks, target):
+    n, wrong = len(checks), len(checks) - sum(checks)
+    if n < 5 or wrong < 3:
+        return False
+    miss = 1 - target
+    luck = 1 - sum(math.comb(n, k) * miss ** k * target ** (n - k) for k in range(wrong))
+    return luck < 0.001
 
 
 class State:
-    def __init__(self, bundle, upstream, log, check_every=20, shrink=False, learn=None, shadow=False, cost=0.002, cache=False, cap=False, price=None):
-        self.shrink = shrink
-        self.learn, self.fresh, self.building = learn, 0, False
-        self.shadow, self.cost, self.cache, self.cap = shadow, cost, cache, cap
-        self.memo = OrderedDict()
-        self.price, self.up_calls, self.tok_in, self.tok_out = price, 0, 0, 0
-        self.shadow_seen = defaultdict(lambda: [0, 0])
-        self.bundle, self.upstream, self.log, self.check_every = bundle, upstream.rstrip("/"), log, check_every
-        self.lock = threading.Lock()
-        self.tasks = {task["system"]: task for task in bundle["tasks"]}
-        self.recent = defaultdict(lambda: deque(maxlen=50))
+    def __init__(self, bundle, upstream, log, check_every=20, shrink=False, learn=None, shadow=False, cost=0.002, cache=False, cap=False, price=None, stats=None):
+        self.shrink, self.shadow, self.cost, self.cache, self.cap, self.price = shrink, shadow, cost, cache, cap, price
+        self.learn, self.fresh, self.building, self.learned = learn, 0, False, None
+        self.upstream, self.log, self.check_every = upstream.rstrip("/") if upstream else None, log, check_every
+        self.lock, self.files = threading.Lock(), threading.Lock()
+        self.memo, self.uncapped = OrderedDict(), set()
+        self.recent = defaultdict(lambda: deque(maxlen=100))
+        self.trials, self.links = defaultdict(list), {}
         self.local = defaultdict(int)
         self.disabled = set()
         self.counts = {"code": 0, "model": 0, "cache": 0, "llm": 0}
+        self.errors = 0
+        self.seen, self.days = {}, {}
+        self.events = deque(maxlen=40)
+        self.started, self.saved_at = time.time(), 0
+        self.stats = Path(stats) if stats else None
+        self.use(bundle)
+        self.recall()
 
-    def usage(self, data):
-        try:
-            used = json.loads(data)["usage"]
-            tokens = (int(used.get("prompt_tokens", 0)), int(used.get("completion_tokens", 0)))
-        except (ValueError, KeyError, TypeError, AttributeError):
+    def use(self, bundle):
+        self.bundle = bundle
+        self.tasks = {task["system"]: task for task in bundle["tasks"]}
+        shape = [[t["system"], t["rules"], t["model"]["labels"], t["threshold"], t["model"].get("cut")] for t in bundle["tasks"]]
+        self.mark = hashlib.sha256(json.dumps(shape).encode()).hexdigest()
+
+    def recall(self):
+        if not self.stats or not self.stats.is_file():
             return
-        with self.lock:
-            self.up_calls += 1
-            self.tok_in += tokens[0]
-            self.tok_out += tokens[1]
+        try:
+            old = json.loads(self.stats.read_text(encoding="utf-8"))
+            self.counts.update(old["counts"])
+            self.seen, self.days = old["seen"], old["days"]
+            if old["mark"] == self.mark:
+                self.disabled, self.links = set(old["disabled"]), old["links"]
+        except (OSError, ValueError, KeyError, TypeError):
+            say(f"could not read the old counters in {self.stats}, starting from zero")
 
-    def per_call(self):
-        if self.price and self.up_calls:
-            return (self.tok_in * self.price[0] + self.tok_out * self.price[1]) / 1e6 / self.up_calls
+    def keep(self, now=False):
+        if not self.stats or (not now and time.time() - self.saved_at < 5):
+            return
+        self.saved_at = time.time()
+        with self.lock:
+            text = json.dumps({"mark": self.mark, "counts": self.counts, "seen": self.seen, "days": self.days, "disabled": sorted(self.disabled), "links": self.links})
+        try:
+            with self.files:
+                self.stats.parent.mkdir(parents=True, exist_ok=True)
+                swap(self.stats, text)
+        except OSError as e:
+            say(f"could not save the counters: {e}")
+
+    def about(self, key):
+        return self.seen.setdefault(key, {"code": 0, "model": 0, "cache": 0, "llm": 0, "calls": 0, "in": 0, "out": 0, "checked": 0, "agreed": 0, "would": 0, "would_agreed": 0})
+
+    def per_call(self, key):
+        seen = self.seen.get(key)
+        if self.price and seen and seen["calls"]:
+            return (seen["in"] * self.price[0] + seen["out"] * self.price[1]) / 1e6 / seen["calls"]
         return self.cost
 
-    def key(self, body, task):
-        parts = [body.get("model"), body.get("temperature"), body.get("max_tokens"), task]
-        return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
+    def find(self, key):
+        if key in self.tasks:
+            return self.tasks[key], "on"
+        if None in self.tasks:
+            return self.tasks[None], self.links.get(key, "trial")
+        return None, "none"
 
-    def remember(self, key, data, kind):
+    def trial(self, key, same):
         with self.lock:
-            self.memo[key] = (data, kind)
-            while len(self.memo) > 5000:
-                self.memo.popitem(last=False)
+            tries = self.trials[key]
+            tries.append(same)
+            if tries.count(False) > 2:
+                self.links[key] = "off"
+                self.seen.get(key, {}).update(would=0, would_agreed=0)
+            elif len(tries) >= TRIAL:
+                self.links[key] = "on"
+            while len(self.links) > 5000:
+                self.links.pop(next(iter(self.links)))
+            verdict = self.links.get(key)
+            if verdict or len(self.trials) > 2000:
+                self.trials.pop(key, None)
+        if verdict == "on":
+            say("a new prompt matched your trained answers, so Ossify now answers it")
 
-    def capped(self, raw, system):
-        if not self.cap or system is None:
-            return raw
+    def compare(self, key, same):
+        with self.lock:
+            seen, recent = self.about(key), self.recent[key]
+            seen["checked"] += 1
+            seen["agreed"] += same
+            recent.append(same)
+            if key in self.disabled:
+                latest = list(recent)[-50:]
+                if len(latest) == 50 and sum(latest) / 50 >= self.bundle["target"]:
+                    self.disabled.discard(key)
+                    recent.clear()
+            elif failing(recent, self.bundle["target"]):
+                self.disabled.add(key)
+                recent.clear()
+                say("a task stopped matching the big AI, so it was switched back")
+
+    def count(self, key, tier, label=None, ms=0, used=None):
+        with self.lock:
+            self.counts[tier] += 1
+            day = self.days.setdefault(time.strftime("%Y-%m-%d"), {"local": 0, "llm": 0, "saved": 0})
+            day["llm" if tier == "llm" else "local"] += 1
+            if tier != "llm":
+                day["saved"] = round(day["saved"] + self.per_call(key), 6)
+            while len(self.days) > 400:
+                del self.days[min(self.days)]
+            seen = self.seen.get(key) or (self.about(key) if len(self.seen) < 500 else self.about("(other calls)"))
+            seen[tier] += 1
+            if used:
+                seen["calls"] += 1
+                seen["in"] += used[0]
+                seen["out"] += used[1]
+            self.events.append({"at": time.time(), "task": " ".join(key.split())[:60], "tier": tier, "label": label, "ms": round(ms)})
+
+    def write(self, path, row):
+        if not path:
+            return
         try:
-            body = json.loads(raw)
-            if "max_tokens" in body or "max_completion_tokens" in body:
-                return raw
-            longest = max(len(label) for label in self.tasks[system]["model"]["labels"])
-            body["max_tokens"] = max(16, longest + 4)
-            return json.dumps(body).encode()
-        except (ValueError, KeyError, TypeError):
-            return raw
-
-    def shadow_note(self, tier, same):
-        with self.lock:
-            seen = self.shadow_seen[tier]
-            seen[0] += 1
-            seen[1] += same
+            with self.files, os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
+                f.write(json.dumps(row) + "\n")
+        except OSError as e:
+            say(f"could not write to {path}: {e}")
 
     def miss(self, text, local, big):
-        with self.lock, open(f"{self.log}.misses", "a") as f:
-            f.write(json.dumps({"input": text, "ossify": local, "big_ai": big}) + "\n")
-
-    def match(self, system):
-        if system in self.tasks:
-            return system
-        if len(self.tasks) == 1 and "" in self.tasks:
-            return ""
+        self.write(f"{self.log}.misses" if self.log else None, {"input": text, "ossify": local, "big_ai": big})
 
     def record(self, system, text, output):
-        with self.lock, open(self.log, "a") as f:
-            f.write(json.dumps({"system": system, "input": text, "output": output}) + "\n")
-        if self.learn and self.learn["every"]:
-            with self.lock:
-                self.fresh += 1
-                start = self.fresh >= self.learn["every"] and not self.building
-                self.building = self.building or start
-            if start:
-                threading.Thread(target=self.relearn, daemon=True).start()
+        self.write(self.log, {"system": system, "input": text, "output": output})
+        if not (self.learn and self.learn["every"]):
+            return
+        with self.lock:
+            self.fresh += 1
+            start = self.fresh >= self.learn["every"] and not self.building
+            self.building = self.building or start
+        if start:
+            threading.Thread(target=self.relearn, daemon=True).start()
 
     def relearn(self):
         try:
-            sources = [p for p in (self.learn.get("data"), self.log, self.learn.get("fixes")) if p and Path(p).is_file()]
-            print("learning from new calls, this runs in the background", file=sys.stderr, flush=True)
-            bundle, results, _ = build(sources, self.bundle.get("target", 0.95), self.learn["kind"])
+            own = Path(self.learn["out"]) / "examples.jsonl"
+            sources = [p for p in (own, self.learn.get("data"), self.log) if p and Path(p).is_file()]
+            say("learning from new calls, this runs in the background")
+            fixes = self.learn.get("fixes")
+            bundle, results, _ = build(sources, self.bundle.get("target", 0.95), self.learn["kind"], fixes if fixes and Path(fixes).is_file() else None, before=self.bundle)
+            fresh = {task["system"]: task for task in bundle["tasks"]}
+            for system, old in self.tasks.items():
+                if system not in fresh or fresh[system]["share"] < old.get("share", 0) / 2:
+                    fresh[system] = old
+            bundle["tasks"] = list(fresh.values())
             save(bundle, self.learn["out"])
             with self.lock:
-                self.bundle = bundle
-                self.tasks = {task["system"]: task for task in bundle["tasks"]}
+                self.use(bundle)
                 self.disabled.clear()
                 self.recent.clear()
-            handled = [(r["stats"]["code"][0] + r["stats"]["model"][0]) / r["tested"] for r in results]
-            print(f"learned: {len(bundle['tasks'])} task(s) updated, share handled {', '.join(f'{h:.0%}' for h in handled)}", file=sys.stderr, flush=True)
+            self.learned = time.time()
+            shares = ", ".join(f"{t.get('share', 0):.0%}" for t in fresh.values())
+            say(f"learned: {len(fresh)} task(s) ready, share handled {shares}")
         except (SystemExit, Exception) as e:
-            print(f"not learned yet: {e}", file=sys.stderr, flush=True)
+            say(f"not learned yet: {e}")
         finally:
             with self.lock:
                 self.fresh = 0
                 self.building = False
 
-    def compare(self, system, same):
+    def recalled(self, key):
         with self.lock:
-            recent = self.recent[system]
-            recent.append(same)
-            if len(recent) >= 20 and sum(recent) / len(recent) < self.bundle["target"]:
-                self.disabled.add(system)
+            found = self.memo.get(key)
+            if found and time.time() - found[2] < 86400:
+                return found
+            self.memo.pop(key, None)
 
+    def remember(self, key, data, headers):
+        if len(data) > 200000:
+            return
+        with self.lock:
+            self.memo[key] = (data, headers, time.time())
+            while len(self.memo) > 5000:
+                self.memo.popitem(last=False)
 
-PAGE = b"""<!doctype html><meta charset=utf-8><title>Ossify</title><body style="font:16px system-ui;max-width:32rem;margin:3rem auto"><h1>Ossify</h1><pre id=o>loading</pre><script>async function t(){try{const r=await(await fetch('/')).json();o.textContent=JSON.stringify(r,null,2)}catch(e){o.textContent='cannot reach Ossify'}}t();setInterval(t,2000)</script>"""
-
-
-def parse(body):
-    try:
-        messages = body["messages"]
-        system = "\n".join(m["content"] for m in messages if m["role"] == "system")
-        others = [m for m in messages if m["role"] != "system"]
-        if len(others) != 1 or others[0]["role"] != "user" or not isinstance(others[0]["content"], str):
-            return None
-        if body.get("stream") or body.get("tools") or body.get("response_format") or body.get("n", 1) != 1:
-            return None
-        return system, others[0]["content"]
-    except (KeyError, TypeError):
-        return None
+    def report(self):
+        with self.lock:
+            tasks, spent_local = [], 0
+            for key, seen in self.seen.items():
+                _, status = self.find(key)
+                local = seen["code"] + seen["model"] + seen["cache"]
+                rate = self.per_call(key)
+                would = seen["would"] * (1 - 1 / self.check_every) * rate
+                spent_local += local * rate
+                if key in self.disabled:
+                    status = "switched off"
+                tasks.append({"task": " ".join(key.split())[:80], "status": status, "local": local, "big_ai": seen["llm"], "checked": seen["checked"], "agreed": seen["agreed"],
+                              "would_answer": seen["would"], "would_agree": seen["would_agreed"], "cost_per_call": rate, "saved": local * rate, "would_save": would})
+            priced = [s for s in self.seen.values() if s["calls"]] if self.price else []
+            calls = sum(s["calls"] for s in priced)
+            rate = sum(s["in"] * self.price[0] + s["out"] * self.price[1] for s in priced) / 1e6 / calls if calls else self.cost
+            result = {"tasks": len(self.tasks), "switched_off": len(self.disabled), **self.counts, "errors": self.errors,
+                      "cost_per_call": round(rate, 8), "cost_source": "measured" if calls else "estimate", "saved_dollars": round(spent_local, 4),
+                      "mode": "shadow" if self.shadow else "on" if self.tasks else "collecting", "learning": self.building, "learned_at": self.learned,
+                      "by_task": sorted(tasks, key=lambda t: -(t["local"] + t["big_ai"]))[:50], "days": dict(sorted(self.days.items())[-30:]), "events": list(self.events)[::-1]}
+            if self.shadow:
+                n, k = sum(t["would_answer"] for t in tasks), sum(t["would_agree"] for t in tasks)
+                result["shadow"] = {"would_answer": n, "agreed": k, "would_save_dollars": round(sum(t["would_save"] for t in tasks), 4)}
+            return result
 
 
 def shorten(raw):
     try:
         body = json.loads(raw)
-        for m in body["messages"]:
-            if m["role"] == "system" and isinstance(m["content"], str):
+        for m in body.get("messages") or []:
+            if m["role"] in ("system", "developer") and isinstance(m["content"], str):
                 m["content"] = shrink(m["content"])
+        for key in ("system", "instructions"):
+            if isinstance(body.get(key), str):
+                body[key] = shrink(body[key])
         return json.dumps(body).encode()
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         return raw
+
+
+def is_json(text):
+    try:
+        json.loads(text)
+        return text.strip()[:1] in "{["
+    except ValueError:
+        return False
 
 
 def make_handler(state):
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        timeout = 900
+
         def log_message(self, *args):
             pass
 
-        def send(self, status, data, kind="application/json", tier="llm"):
+        def send(self, status, data, headers=None, tier="llm"):
             self.send_response(status)
-            self.send_header("Content-Type", kind)
+            for name, value in (headers or [("Content-Type", "application/json")]):
+                self.send_header(name, value)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("X-Ossify-Tier", tier)
             self.end_headers()
-            self.wfile.write(data)
+            if self.command != "HEAD":
+                self.wfile.write(data)
 
-        def forward(self, raw):
-            headers = {"Content-Type": "application/json"}
-            if self.headers.get("Authorization"):
-                headers["Authorization"] = self.headers["Authorization"]
-            request = urllib.request.Request(state.upstream + "/chat/completions", raw, headers)
+        def payload(self):
+            if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                parts = []
+                while True:
+                    size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                    if not size:
+                        while self.rfile.readline().strip():
+                            pass
+                        return b"".join(parts)
+                    parts.append(self.rfile.read(size))
+                    self.rfile.readline()
+            return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+        def target(self, path):
+            if state.upstream:
+                return state.upstream + path
+            claude = self.headers.get("anthropic-version") or self.headers.get("x-api-key")
+            return (ANTHROPIC if claude else OPENAI) + path
+
+        def open(self, path, raw):
+            headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
+            request = urllib.request.Request(self.target(path), raw or None, headers, method=self.command)
             try:
-                with urllib.request.urlopen(request, timeout=120) as r:
-                    return r.status, r.read(), r.headers.get("Content-Type", "application/json")
+                return OPENER.open(request, timeout=600)
             except urllib.error.HTTPError as e:
-                return e.code, e.read(), "application/json"
-            except (urllib.error.URLError, TimeoutError):
-                return 502, b'{"error":"upstream unreachable"}', "application/json"
+                return e
+
+        def back(self, headers):
+            return [(k, v) for k, v in headers.items() if k.lower() not in HOP | {"date", "server"}]
+
+        def failed(self, e):
+            state.errors += 1
+            self.send(502, json.dumps({"error": {"message": f"Ossify could not reach the AI provider: {e}", "type": "upstream_unreachable", "code": 502}}).encode())
+
+        def forward(self, path, raw):
+            with self.open(path, raw) as r:
+                return r.status, r.read(), self.back(r.headers)
+
+        def relay(self, path, raw):
+            try:
+                r = self.open(path, raw)
+            except (OSError, http.client.HTTPException) as e:
+                return self.failed(e)
+            with r:
+                self.send_response(r.status)
+                for name, value in self.back(r.headers):
+                    self.send_header(name, value)
+                self.send_header("X-Ossify-Tier", "llm")
+                bare = self.command == "HEAD" or r.status in (204, 304)
+                chunked = not bare and self.request_version != "HTTP/1.0"
+                if chunked:
+                    self.send_header("Transfer-Encoding", "chunked")
+                elif not bare:
+                    self.close_connection = True
+                    self.send_header("Connection", "close")
+                self.end_headers()
+                while not bare:
+                    try:
+                        piece = r.read1(65536) if hasattr(r, "read1") else r.read(65536)
+                    except (OSError, http.client.HTTPException):
+                        self.close_connection = True
+                        return
+                    if chunked:
+                        self.wfile.write(f"{len(piece):x}\r\n".encode() + piece + b"\r\n")
+                    else:
+                        self.wfile.write(piece)
+                    self.wfile.flush()
+                    if not piece:
+                        break
+
+        def handle_one_request(self):
+            try:
+                super().handle_one_request()
+            except (BrokenPipeError, ConnectionError, TimeoutError):
+                self.close_connection = True
 
         def do_GET(self):
-            if self.path.rstrip("/") == "/dashboard":
-                return self.send(200, PAGE, "text/html")
-            free = state.counts["code"] + state.counts["model"] + state.counts["cache"]
-            report = {"tasks": len(state.tasks), "switched_off": len(state.disabled), **state.counts,
-                      "cost_per_call": round(state.per_call(), 5),
-                      "cost_source": "measured" if state.price and state.up_calls else "estimate",
-                      "saved_dollars": round(free * state.per_call(), 4)}
-            if state.shadow:
-                report["shadow"] = {t: {"would_answer": n, "agreed": k} for t, (n, k) in state.shadow_seen.items()}
-            self.send(200, json.dumps(report).encode())
+            path = self.path.split("?")[0].rstrip("/")
+            if path == "/dashboard":
+                return self.send(200, DASHBOARD, [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")], "ossify")
+            if path == "":
+                return self.send(200, json.dumps(state.report()).encode(), None, "ossify")
+            if path == "/favicon.ico":
+                return self.send(404, b"", None, "ossify")
+            self.other()
+
+        def other(self):
+            try:
+                raw = self.payload()
+            except ValueError:
+                self.close_connection = True
+                return self.send(400, b'{"error":{"message":"bad request body"}}')
+            self.relay(self.path[3:] if self.path.startswith("/v1/") else self.path, raw)
+
+        do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = other
 
         def do_POST(self):
-            raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-            if not self.path.endswith("/chat/completions"):
-                return self.send(404, b'{"error":"not found"}')
+            began = time.time()
             try:
-                body = json.loads(raw)
-                task = parse(body)
+                raw = self.payload()
             except ValueError:
-                body = task = None
-            system = state.match(task[0]) if task else None
-            label, tier, checking = None, "llm", False
-            if system is not None and system not in state.disabled:
-                label, tier = answer(state.tasks[system], norm(task[1]))
-            shadow = None
-            if label is not None and state.shadow:
-                shadow, label = label, None
-            if label is not None:
-                with state.lock:
-                    state.local[system] += 1
-                    checking = state.local[system] % state.check_every == 0
-            if label is not None and not checking:
-                state.counts[tier] += 1
-                body = {"object": "chat.completion", "model": f"ossify-{tier}",
-                        "choices": [{"index": 0, "finish_reason": "stop",
-                                     "message": {"role": "assistant", "content": label}}]}
-                return self.send(200, json.dumps(body).encode(), tier=tier)
-            key = state.key(body, task) if state.cache and not state.shadow and task else None
-            if key is not None and key in state.memo:
-                state.counts["cache"] += 1
-                data, kind = state.memo[key]
-                return self.send(200, data, kind, tier="cache")
-            out = shorten(raw) if state.shrink else raw
-            capped = state.capped(out, system)
-            status, data, kind = self.forward(capped)
-            if status == 400 and capped is not out:
-                status, data, kind = self.forward(out)
-            state.counts["llm"] += 1
-            if status == 200:
-                state.usage(data)
-            if key is not None and status == 200:
-                state.remember(key, data, kind)
-            if task and status == 200:
+                self.close_connection = True
+                return self.send(400, b'{"error":{"message":"bad request body"}}')
+            path = self.path[3:] if self.path.startswith("/v1/") else self.path
+            form = formats.of(path.split("?")[0].rstrip("/"))
+            try:
+                body = json.loads(raw) if form else None
+            except ValueError:
+                body = None
+            if not isinstance(body, dict):
+                return self.relay(path, raw)
+            task = formats.understand(form, body)
+            key = (stamp(task[0]) or NO_SYSTEM) if task else "(chats and other calls)"
+            found, status = state.find(key) if task else (None, "none")
+            label, tier = None, "llm"
+            if found and status != "off":
                 try:
-                    output = json.loads(data)["choices"][0]["message"]["content"].strip()
-                    state.record(task[0] if system is None else system, task[1], output)
-                    if checking:
-                        state.compare(system, output == label)
-                        if output != label:
-                            state.miss(task[1], label, output)
-                    if shadow is not None:
-                        state.shadow_note(tier, output == shadow)
-                        if output != shadow:
-                            state.miss(task[1], shadow, output)
-                except (ValueError, KeyError, IndexError, AttributeError):
-                    pass
-            self.send(status, data, kind)
+                    label, tier = answer(found, task[1])
+                except Exception as e:
+                    say(f"the small model failed, using the big AI: {e}")
+                    label = None
+                if label is not None and form.json_mode(body) and not is_json(label):
+                    label = None
+            watching = state.shadow or status == "trial" or key in state.disabled
+            checking = False
+            if label is not None and not watching:
+                with state.lock:
+                    state.local[key] += 1
+                    checking = state.local[key] % state.check_every == 0
+                if not checking:
+                    data = json.dumps(form.reply(label, tier)).encode()
+                    self.send(200, data, None, tier)
+                    state.count(key, tier, label, (time.time() - began) * 1000)
+                    return state.keep()
+            memo = None
+            if state.cache and not state.shadow and label is None and not body.get("stream"):
+                who = self.headers.get("Authorization") or self.headers.get("x-api-key") or ""
+                memo = hashlib.sha256(json.dumps([path, who, body], sort_keys=True).encode()).hexdigest()
+                held = state.recalled(memo)
+                if held:
+                    self.send(200, held[0], held[1], "cache")
+                    state.count(key, "cache", None, (time.time() - began) * 1000)
+                    return state.keep()
+            out = shorten(raw) if state.shrink else raw
+            if body.get("stream"):
+                self.relay(path, out)
+                state.count(key, "llm", None, (time.time() - began) * 1000)
+                return state.keep()
+            capped = self.capped(form, body, out, found if status == "on" else None)
+            try:
+                code, data, headers = self.forward(path, capped)
+                if capped is not out and (code == 400 or (code == 200 and not formats.outcome(form, data)[2])):
+                    state.uncapped.add(str(body.get("model")))
+                    code, data, headers = self.forward(path, out)
+            except (OSError, http.client.HTTPException) as e:
+                return self.failed(e)
+            output, used, done = formats.outcome(form, data) if code == 200 else (None, None, False)
+            if memo and code == 200 and done:
+                state.remember(memo, data, headers)
+            if code == 200:
+                state.count(key, "llm", None, (time.time() - began) * 1000, used)
+            else:
+                state.errors += 1
+            if task and output and done:
+                state.record(None if found and None in state.tasks and found is state.tasks[None] and status == "on" else key, task[1], output)
+                if label is not None:
+                    same = canon(output) == canon(label)
+                    if state.shadow and key not in state.disabled:
+                        with state.lock:
+                            seen = state.about(key)
+                            seen["would"] += 1
+                            seen["would_agreed"] += same
+                    if status == "trial":
+                        state.trial(key, same)
+                    else:
+                        state.compare(key, same)
+                    if not same and state.links.get(key) != "off":
+                        state.miss(task[1], label, output)
+            self.send(code, data, headers)
+            state.keep()
+
+        def capped(self, form, body, raw, found):
+            if not state.cap or not found or not form.caps or any(c in body for c in form.caps) or str(body.get("model")) in state.uncapped:
+                return raw
+            longest = max(len(label) for label in found["model"]["labels"])
+            try:
+                return json.dumps({**json.loads(raw), form.caps[0]: max(16, longest + 4)}).encode()
+            except ValueError:
+                return raw
 
     return Handler
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 256
+    allow_reuse_address = os.name != "nt"
+
+    def handle_error(self, request, client_address):
+        kind, error, _ = sys.exc_info()
+        if not issubclass(kind, (ConnectionError, TimeoutError)):
+            say(f"a request failed: {kind.__name__}: {error}")
+
+
 def serve(state, port=8787, host="127.0.0.1"):
-    return ThreadingHTTPServer((host, port), make_handler(state))
+    return Server((host, port), make_handler(state))

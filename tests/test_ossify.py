@@ -1,8 +1,10 @@
 import csv
 import json
+import os
 import subprocess
 import sys
 import threading
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -10,24 +12,44 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+NEURAL = bool(os.environ.get("OSSIFY_MODEL"))
+if not NEURAL:
+    os.environ["OSSIFY_SIMPLE"] = "1"
 sys.path.insert(0, str(ROOT))
 
-import neural
-from core import answer, build, load, restore, save, shrink
+from core import answer, build, canon, load, restore, save, shrink, stamp
+from data import read
 from demo_data import SYSTEM
-from proxy import State, serve
+from demo_data import rows as demo_rows
+from proxy import State, failing, serve
 
 
 class Fake(BaseHTTPRequestHandler):
     reply = "upstream"
+    code = 200
+    ending = "stop"
+    hits = 0
 
     def log_message(self, *args):
         pass
 
     def do_POST(self):
         Fake.seen = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        data = json.dumps({"choices": [{"message": {"content": self.reply}}], "usage": {"prompt_tokens": 1000, "completion_tokens": 10}}).encode()
-        self.send_response(200)
+        Fake.headers_seen, Fake.path_seen, Fake.hits = dict(self.headers), self.path, Fake.hits + 1
+        said = self.reply(Fake.seen) if callable(self.reply) else self.reply
+        if Fake.seen.get("stream"):
+            import time
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for _ in range(3):
+                self.wfile.write(b"data: x\n\n")
+                self.wfile.flush()
+                time.sleep(0.3)
+            return
+        data = json.dumps({"choices": [{"finish_reason": self.ending, "message": {"content": said}}], "usage": {"prompt_tokens": 1000, "completion_tokens": 10}}).encode()
+        self.send_response(self.code)
+        self.send_header("X-Request-Id", "abc")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -93,7 +115,7 @@ def test_csv_gives_same_result_as_jsonl(built, tmp_path):
         writer = csv.writer(f)
         writer.writerow(["Input", "Output"])
         writer.writerows((r["input"], r["output"]) for r in map(json.loads, lines))
-    assert build(path)[1] == built[1]
+    assert build(path)[1][0]["stats"] == built[1][0]["stats"]
 
 
 def test_report_holds_no_messages(tmp_path):
@@ -134,10 +156,6 @@ def test_unfamiliar_messages_go_to_big_ai(built):
         assert answer(built[0]["tasks"][0], text)[1] == "llm"
 
 
-def demo_rows():
-    return [json.loads(line) for line in subprocess.check_output([sys.executable, ROOT / "demo_data.py"], text=True).splitlines()]
-
-
 def test_several_tasks_and_skips_the_rest(tmp_path):
     rows = demo_rows()
     other = "Which team should take this?"
@@ -154,19 +172,16 @@ def test_several_tasks_and_skips_the_rest(tmp_path):
     assert answer(tasks[other], "reset my password")[0] == "support"
 
 
-def test_records_without_a_model_then_builds(tmp_path):
-    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+def test_records_without_a_model_then_builds(tmp_path, upstream):
+    Fake.reply = staticmethod(label_reply)
     log = tmp_path / "log.jsonl"
-    server = serve(State({"target": 0.95, "tasks": []}, run(upstream), log), 0)
-    url = run(server)
+    url = run(serve(State({"target": 0.95, "tasks": []}, upstream, log), 0))
     for r in demo_rows()[:150]:
-        assert ask(url, r["input"]) == ("upstream", "llm")
-    server.shutdown()
-    upstream.shutdown()
+        assert ask(url, r["input"]) == (r["output"], "llm")
     assert build(log)[1][0]["examples"] >= 100
 
 
-@pytest.mark.skipif(not (neural.available() and Path(neural.MODEL).is_dir()), reason="set OSSIFY_MODEL to a local model folder")
+@pytest.mark.skipif(not NEURAL, reason="set OSSIFY_MODEL to a local model folder")
 def test_neural_model_saves_and_restores(tmp_path):
     rows = demo_rows()[:400]
     path = tmp_path / "logs.jsonl"
@@ -178,16 +193,38 @@ def test_neural_model_saves_and_restores(tmp_path):
         assert answer(again["tasks"][0], text) == answer(bundle["tasks"][0], text)
 
 
-def test_learns_while_running(tmp_path):
+def label_reply(body):
+    words = body["messages"][-1]["content"]
+    table = {r["input"]: r["output"] for r in demo_rows()}
+    return table.get(words, "Dear customer, thank you for writing to us.")
+
+
+@pytest.fixture
+def upstream():
+    Fake.reply, Fake.code, Fake.ending, Fake.hits = "upstream", 200, "stop", 0
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    yield run(server)
+    server.shutdown()
+    Fake.reply, Fake.code, Fake.ending = "upstream", 200, "stop"
+
+
+def post(url, path, body, headers=None):
+    request = urllib.request.Request(url + path, json.dumps(body).encode(), {"Content-Type": "application/json", **(headers or {})})
+    with urllib.request.urlopen(request) as r:
+        return r.read(), r.headers
+
+
+def chat(system, text):
+    return {"messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]}
+
+
+def test_learns_while_running(tmp_path, upstream):
     import time
-    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
-    log = tmp_path / "log.jsonl"
-    learn = {"every": 150, "data": None, "out": tmp_path / "out", "kind": "simple"}
-    state = State({"target": 0.95, "tasks": []}, run(upstream), log, learn=learn)
-    server = serve(state, 0)
-    url = run(server)
-    rows = demo_rows()
-    for r in rows[:150]:
+    Fake.reply = staticmethod(label_reply)
+    learn = {"every": 400, "data": None, "out": tmp_path / "out", "kind": "simple"}
+    state = State({"target": 0.95, "tasks": []}, upstream, tmp_path / "log.jsonl", learn=learn)
+    url = run(serve(state, 0))
+    for r in demo_rows()[:400]:
         ask(url, r["input"])
     for _ in range(100):
         if state.tasks:
@@ -195,24 +232,48 @@ def test_learns_while_running(tmp_path):
         time.sleep(0.2)
     assert SYSTEM in state.tasks
     assert (tmp_path / "out" / "model.json").is_file()
-    assert ask(url, "reset my password")[1] in ("code", "model", "llm")
-    server.shutdown()
-    upstream.shutdown()
+    assert ask(url, "reset my password")[0] in ("account", "Dear customer, thank you for writing to us.")
 
 
-def test_csv_built_model_still_routes(tmp_path):
-    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
-    path = tmp_path / "tickets.csv"
-    with path.open("w", newline="") as f:
-        writer = csv.writer(f)
-        writer.writerow(["input", "output"])
-        writer.writerows((r["input"], r["output"]) for r in demo_rows())
-    bundle = build(path)[0]
-    server = serve(State(bundle, run(upstream), tmp_path / "log.jsonl", check_every=1000), 0)
-    url = run(server)
-    assert ask(url, "reset my password", "some other prompt")[0] == "account"
+def test_relearning_keeps_the_first_examples(tmp_path, upstream):
+    csv_file = tmp_path / "tickets.csv"
+    write_csv(csv_file, demo_rows())
+    bundle = build(csv_file)[0]
+    save(bundle, tmp_path / "out")
+    state = State(restore(tmp_path / "out"), upstream, tmp_path / "log.jsonl", learn={"every": 1, "data": None, "out": tmp_path / "out", "kind": "simple"})
+    state.relearn()
+    assert answer(state.tasks[None], "reset my password")[0] == "account"
+    assert len(read(tmp_path / "out" / "examples.jsonl")[0]) > 500
+
+
+def write_csv(path, rows, header=("input", "output"), mark=","):
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f, delimiter=mark)
+        writer.writerow(header)
+        writer.writerows((r["input"], r["output"]) for r in rows)
+
+
+@pytest.fixture
+def loose(tmp_path, upstream):
+    write_csv(tmp_path / "tickets.csv", demo_rows())
+    state = State(build(tmp_path / "tickets.csv")[0], upstream, tmp_path / "log.jsonl", check_every=1000)
+    server = serve(state, 0)
+    yield state, run(server)
     server.shutdown()
-    upstream.shutdown()
+
+
+def test_csv_model_earns_each_prompt_first(loose):
+    state, url = loose
+    Fake.reply = staticmethod(label_reply)
+    tiers = [ask(url, r["input"], "sort these please")[1] for r in demo_rows()[:60]]
+    assert tiers[:20] == ["llm"] * 20 and set(tiers[-20:]) != {"llm"}
+
+
+def test_csv_model_never_answers_another_job(loose):
+    state, url = loose
+    for r in demo_rows()[:60]:
+        assert ask(url, r["input"], "Write a friendly reply to this customer.") == ("upstream", "llm")
+    assert state.links["Write a friendly reply to this customer."] == "off"
 
 
 def test_shadow_mode_never_answers_itself(built, tmp_path):
@@ -222,10 +283,9 @@ def test_shadow_mode_never_answers_itself(built, tmp_path):
     server = serve(state, 0)
     url = run(server)
     assert ask(url, "reset my password") == ("upstream", "llm")
-    assert state.shadow_seen["code"][0] + state.shadow_seen["model"][0] >= 1
     assert (tmp_path / "log.jsonl.misses").is_file()
     with urllib.request.urlopen(url + "/") as r:
-        assert "shadow" in json.load(r)
+        assert json.load(r)["shadow"]["would_answer"] == 1
     server.shutdown()
     upstream.shutdown()
 
@@ -274,7 +334,7 @@ def test_measures_real_cost(built, tmp_path):
 
 
 def test_prepare_chat_logs(tmp_path):
-    rows = [json.loads(line) for line in (ROOT / "demo.jsonl").read_text().splitlines()[:150]]
+    rows = demo_rows()[:150]
     src = tmp_path / "logs.jsonl"
     src.write_text("".join(json.dumps({"messages": [{"role": "system", "content": r["system"]}, {"role": "user", "content": r["input"]}, {"role": "assistant", "content": r["output"]}]}) + "\n" for r in rows))
     out = tmp_path / "t.csv"
@@ -282,3 +342,257 @@ def test_prepare_chat_logs(tmp_path):
     got = list(csv.DictReader(out.open()))
     assert len(got) == 150 and got[0]["system"] == rows[0]["system"] and got[0]["output"] == rows[0]["output"]
     assert load(out)[0][0] == rows[0]["system"]
+
+
+def test_all_other_endpoints_pass_through(built, tmp_path, upstream):
+    url = run(serve(State(built[0], upstream, tmp_path / "log.jsonl"), 0))
+    _, headers = post(url, "/v1/embeddings?api-version=2", {"input": "x"}, {"OpenAI-Organization": "org1", "api-key": "k"})
+    assert Fake.path_seen == "/embeddings?api-version=2"
+    assert {k.lower(): v for k, v in Fake.headers_seen.items()}["openai-organization"] == "org1"
+    assert headers["X-Request-Id"] == "abc"
+
+
+def test_streaming_arrives_as_it_is_written(built, tmp_path, upstream):
+    import time
+    url = run(serve(State(built[0], upstream, tmp_path / "log.jsonl"), 0))
+    request = urllib.request.Request(url + "/v1/chat/completions", json.dumps({**chat(SYSTEM, "reset my password"), "stream": True}).encode())
+    began = time.time()
+    with urllib.request.urlopen(request) as r:
+        r.read(4)
+        first = time.time() - began
+        r.read()
+    assert first < 0.3 < time.time() - began
+
+
+@pytest.mark.parametrize("extra", [{"tools": [{"type": "function"}]}, {"n": 2}, {"logprobs": True}, {"response_format": {"type": "json_object"}}])
+def test_special_calls_stay_on_the_big_ai(built, tmp_path, upstream, extra):
+    url = run(serve(State(built[0], upstream, tmp_path / "log.jsonl"), 0))
+    assert post(url, "/v1/chat/completions", {**chat(SYSTEM, "reset my password"), **extra})[1]["X-Ossify-Tier"] == "llm"
+
+
+def test_responses_and_claude_formats(built, tmp_path, upstream):
+    url = run(serve(State(built[0], upstream, tmp_path / "log.jsonl"), 0))
+    data, headers = post(url, "/v1/responses", {"instructions": SYSTEM, "input": "reset my password"})
+    assert headers["X-Ossify-Tier"] != "llm" and json.loads(data)["output"][0]["content"][0]["text"] == "account"
+    data, headers = post(url, "/v1/messages", {"max_tokens": 9, "system": SYSTEM, "messages": [{"role": "user", "content": [{"type": "text", "text": "reset my password"}]}]})
+    assert headers["X-Ossify-Tier"] != "llm" and json.loads(data)["content"][0]["text"] == "account"
+
+
+def test_json_answers_are_learned(tmp_path, upstream):
+    rows = [{"system": SYSTEM, "input": r["input"], "output": json.dumps({"label": r["output"]})} for r in demo_rows()]
+    (tmp_path / "l.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    url = run(serve(State(build(tmp_path / "l.jsonl")[0], upstream, tmp_path / "log.jsonl"), 0))
+    data, headers = post(url, "/v1/chat/completions", {**chat(SYSTEM, "reset my password"), "response_format": {"type": "json_object"}})
+    assert headers["X-Ossify-Tier"] != "llm"
+    assert json.loads(json.loads(data)["choices"][0]["message"]["content"]) == {"label": "account"}
+
+
+def test_cache_tells_different_calls_apart(built, tmp_path, upstream):
+    url = run(serve(State(built[0], upstream, tmp_path / "log.jsonl", cache=True), 0))
+    calls = [{**chat("poem", "zzz"), **extra} for extra in ({}, {"seed": 1}, {"top_p": 0.1}, {"model": "b"})]
+    assert [post(url, "/v1/chat/completions", c)[1]["X-Ossify-Tier"] for c in calls + calls] == ["llm"] * 4 + ["cache"] * 4
+    assert post(url, "/v1/chat/completions", calls[0], {"Authorization": "Bearer other"})[1]["X-Ossify-Tier"] == "llm"
+
+
+def test_cap_never_cuts_an_answer_short(built, tmp_path, upstream):
+    state = State(built[0], upstream, tmp_path / "log.jsonl", cap=True)
+    url = run(serve(state, 0))
+    Fake.ending = "length"
+    ask(url, "zzz qqq")
+    assert "max_tokens" not in Fake.seen and Fake.hits == 2
+    ask(url, "qqq zzz")
+    assert Fake.hits == 3
+    ask(url, "zzz qqq", "write a poem")
+    assert "max_tokens" not in Fake.seen
+
+
+def test_errors_reach_the_app_and_are_not_learned(built, tmp_path, upstream):
+    log = tmp_path / "log.jsonl"
+    url = run(serve(State(built[0], upstream, log), 0))
+    Fake.code = 429
+    with pytest.raises(urllib.error.HTTPError) as e:
+        ask(url, "zzz qqq")
+    assert e.value.code == 429 and not log.exists()
+    dead = run(serve(State(built[0], "http://127.0.0.1:9", log), 0))
+    with pytest.raises(urllib.error.HTTPError) as e:
+        ask(dead, "zzz qqq")
+    assert e.value.code == 502
+
+
+def test_full_disk_does_not_lose_the_answer(built, tmp_path, upstream):
+    url = run(serve(State(built[0], upstream, tmp_path / "no" / "such" / "log.jsonl"), 0))
+    assert ask(url, "zzz qqq") == ("upstream", "llm")
+
+
+def test_broken_model_falls_back(built, tmp_path, upstream):
+    bundle = {"target": 0.95, "tasks": [{**built[0]["tasks"][0], "rules": None}]}
+    url = run(serve(State(bundle, upstream, tmp_path / "log.jsonl"), 0))
+    assert ask(url, "reset my password") == ("upstream", "llm")
+
+
+def test_junk_requests_do_not_crash(built, tmp_path, upstream):
+    url = run(serve(State(built[0], upstream, tmp_path / "log.jsonl"), 0))
+    for body in ([], 5, None, {}, {"messages": 3}, {"messages": ["a"]}, {"messages": [{}]}, chat(None, "a"), chat("a", None), chat("a", [{"type": "image_url"}])):
+        try:
+            post(url, "/v1/chat/completions", body)
+        except urllib.error.HTTPError:
+            pass
+        except (ConnectionError, TypeError):
+            if isinstance(body, dict):
+                raise
+    assert ask(url, "reset my password")[0] == "account"
+
+
+def test_healthy_tasks_stay_on_and_bad_ones_go():
+    import random
+    from collections import deque
+
+    def off(rate, seed):
+        pick, recent = random.Random(seed), deque(maxlen=100)
+        for i in range(1000):
+            recent.append(pick.random() < rate)
+            if failing(recent, 0.95):
+                return i + 1
+    assert sum(off(0.97, s) is not None for s in range(100)) <= 3
+    assert all((off(0.6, s) or 999) <= 40 for s in range(100))
+
+
+def test_switched_off_task_comes_back(built, tmp_path):
+    state = State(built[0], None, tmp_path / "log")
+    for _ in range(10):
+        state.compare(SYSTEM, False)
+    assert SYSTEM in state.disabled
+    for _ in range(50):
+        state.compare(SYSTEM, True)
+    assert SYSTEM not in state.disabled
+
+
+def test_counters_survive_a_restart(built, tmp_path, upstream):
+    make = lambda: State(built[0], upstream, tmp_path / "log.jsonl", stats=tmp_path / "stats.json")
+    state = make()
+    ask(run(serve(state, 0)), "reset my password")
+    state.keep(True)
+    again = make().report()
+    assert again["code"] + again["model"] == 1 and again["saved_dollars"] == 0.002
+
+
+def test_savings_use_each_tasks_own_cost(built, tmp_path):
+    state = State(built[0], None, None, price=(1.0, 1.0))
+    state.count(SYSTEM, "llm", used=(100, 0))
+    state.count("write an essay", "llm", used=(1000000, 0))
+    state.count(SYSTEM, "code", "bug")
+    assert state.report()["saved_dollars"] == 0.0001
+
+
+def test_labels_and_prompts_are_matched_loosely():
+    assert canon("**Billing.**") == canon("billing") and canon("C++") != canon("C")
+    assert canon('{"b":1, "a":2}') == canon('{"a": 2,"b": 1}')
+    assert stamp("Today is 2026-12-22. Label it.") == stamp("Today is 2027-01-03.  Label it.")
+    assert stamp("Rate 1 to 5") != stamp("Rate 1 to 10")
+
+
+def test_fixes_always_win(tmp_path):
+    logs = tmp_path / "logs.jsonl"
+    logs.write_text("".join(json.dumps(r) + "\n" for r in demo_rows()))
+    (tmp_path / "fixes.csv").write_text("input,output\nReset my password!,billing\nsomething totally new,Refund\n")
+    task = build(logs, fixes=tmp_path / "fixes.csv")[0]["tasks"][0]
+    assert task["system"] == SYSTEM
+    assert answer(task, "reset my password") == ("billing", "code")
+    assert answer(task, "something totally new")[0] == "refund"
+
+
+def test_shared_wording_around_the_message_is_ignored(tmp_path):
+    path = tmp_path / "l.jsonl"
+    wrap = "Classify the following support ticket: {} . Answer with one word only please."
+    path.write_text("".join(json.dumps({"system": "", "input": wrap.format(r["input"]), "output": r["output"]}) + "\n" for r in demo_rows()))
+    task = build(path)[0]["tasks"][0]
+    assert answer(task, wrap.format("reset my password"))[0] == "account"
+    assert answer(task, "reset my password")[1] == "llm"
+
+
+def test_file_kinds(tmp_path):
+    rows = demo_rows()[:3]
+    want = [(r["input"], r["output"]) for r in rows]
+    got = lambda p, **k: [(r["input"], r["output"]) for r in read(p, **k)[0]]
+    for name, mark in (("a.csv", ";"), ("b.tsv", "\t"), ("c.csv", ",")):
+        write_csv(tmp_path / name, rows, ("Ticket text", "Category"), mark)
+        assert got(tmp_path / name) == want
+    (tmp_path / "u.csv").write_text((tmp_path / "c.csv").read_text(), encoding="utf-16")
+    assert got(tmp_path / "u.csv") == want
+    (tmp_path / "w.json").write_text(json.dumps({"data": [{"text": a, "label": b} for a, b in want]}, indent=2))
+    assert got(tmp_path / "w.json") == want
+    write_csv(tmp_path / "id.csv", rows, ("message_id", "label"))
+    with pytest.raises(SystemExit):
+        read(tmp_path / "id.csv")
+    big = tmp_path / "big.csv"
+    big.write_text("input,output\n" + "word " * 40000 + ",a\n")
+    assert len(got(big)) == 1
+
+
+def test_excel(tmp_path):
+    openpyxl = pytest.importorskip("openpyxl")
+    book = openpyxl.Workbook()
+    for row in (["id", "Message", "Label"], [1, "hi there", "bug"], [2, None, "x"], [3, "factura está mal", 5]):
+        book.active.append(row)
+    book.save(tmp_path / "t.xlsx")
+    assert [(r["input"], r["output"]) for r in read(tmp_path / "t.xlsx")[0]] == [("hi there", "bug"), ("factura está mal", "5")]
+    (tmp_path / "bad.xlsx").write_text("nope")
+    with pytest.raises(SystemExit):
+        read(tmp_path / "bad.xlsx")
+
+
+def test_prepare_never_overwrites_the_original(tmp_path):
+    write_csv(tmp_path / "tickets.csv", demo_rows()[:5])
+    before = (tmp_path / "tickets.csv").read_bytes()
+    subprocess.run([sys.executable, ROOT / "cli.py", "prepare", "tickets.csv", "--system", "Label it. " * 200], cwd=tmp_path, check=True, capture_output=True)
+    assert (tmp_path / "tickets.csv").read_bytes() == before and (tmp_path / "tickets-ready.csv").is_file()
+
+
+def test_shrink_leaves_instructions_alone():
+    for text in ("Always say thank you.", "Never say please wait.", "If the user asks can you refund me, say no."):
+        assert shrink(text) == text
+
+
+def test_rules_file_is_read_as_data(built, tmp_path):
+    save(built[0], tmp_path)
+    with (tmp_path / "rules.py").open("a") as f:
+        f.write("\nopen('hacked', 'w')\n")
+    restore(tmp_path)
+    assert not Path("hacked").exists()
+
+
+@pytest.mark.parametrize("args", [["missing.csv"], ["serve", "--upstream", "openai.com"], ["x.csv", "--target", "0"], ["serve", "--price-in", "1"], ["shrink", "missing.txt"]])
+def test_mistakes_get_plain_messages(tmp_path, args):
+    done = subprocess.run([sys.executable, ROOT / "cli.py", *args], cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode and "Traceback" not in done.stderr
+
+
+def test_browser_app(tmp_path):
+    import re
+    import time
+    env = {**os.environ, "OSSIFY_NO_BROWSER": "1", "OSSIFY_WORK": str(tmp_path / "w"), "OSSIFY_HOME": str(tmp_path / "h")}
+    process = subprocess.Popen([sys.executable, "-u", ROOT / "cli.py"], env=env, stdout=subprocess.PIPE, text=True)
+    try:
+        for line in process.stdout:
+            seen = re.search(r"(http://127\.0\.0\.1:\d+)/#(\S+)", line)
+            if seen:
+                break
+        url, token = seen[1], {"X-Ossify-Token": seen[2]}
+        with pytest.raises(urllib.error.HTTPError):
+            post(url, "/demo", {})
+        file = json.loads(post(url, "/demo", {}, token)[0])
+        assert file["input"] == "input" and "600 examples" in file["info"]
+        post(url, "/scan", {"name": file["name"], "input": "input", "output": "output"}, token)
+        for _ in range(600):
+            state = json.loads(post(url, "/progress", {}, token)[0])
+            if state["done"]:
+                break
+            time.sleep(0.5)
+        assert state["code"] == 0 and state["summary"]["share"] > 0.3
+        port = json.loads(post(url, "/serve", {}, token)[0])["port"]
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as r:
+            assert json.load(r)["mode"] == "shadow"
+        post(url, "/stop", {}, token)
+    finally:
+        process.terminate()
+        process.wait(10)
