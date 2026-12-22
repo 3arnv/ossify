@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import http.client
 import json
 import math
@@ -17,7 +18,7 @@ from core import NO_SYSTEM, answer, build, canon, save, shrink, stamp, swap
 from pages import DASHBOARD
 
 OPENAI, ANTHROPIC = "https://api.openai.com/v1", "https://api.anthropic.com/v1"
-HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "expect", "accept-encoding", "proxy-authorization", "proxy-connection"}
+HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "expect", "accept-encoding", "proxy-authorization", "proxy-connection", "x-ossify-key"}
 TRIAL = 20
 
 
@@ -43,7 +44,8 @@ def failing(checks, target):
 
 
 class State:
-    def __init__(self, bundle, upstream, log, check_every=20, shrink=False, learn=None, shadow=False, cost=0.002, cache=False, cap=False, price=None, stats=None):
+    def __init__(self, bundle, upstream, log, check_every=20, shrink=False, learn=None, shadow=False, cost=0.002, cache=False, cap=False, price=None, stats=None, key=None):
+        self.key = key
         self.shrink, self.shadow, self.cost, self.cache, self.cap, self.price = shrink, shadow, cost, cache, cap, price
         self.learn, self.fresh, self.building, self.learned = learn, 0, False, None
         self.upstream, self.log, self.check_every = upstream.rstrip("/") if upstream else None, log, check_every
@@ -366,17 +368,28 @@ def make_handler(state):
             except (BrokenPipeError, ConnectionError, TimeoutError):
                 self.close_connection = True
 
+        def let_in(self):
+            if not state.key or hmac.compare_digest(self.headers.get("X-Ossify-Key", "").encode(), state.key.encode()):
+                return True
+            self.close_connection = True
+            self.send(403, b'{"error":{"message":"Ossify needs its key in the X-Ossify-Key header","type":"ossify_key","code":403}}', None, "ossify")
+            return False
+
         def do_GET(self):
             path = self.path.split("?")[0].rstrip("/")
+            if path == "/health":
+                return self.send(200, b'{"ok":true}', None, "ossify")
             if path == "/dashboard":
                 return self.send(200, DASHBOARD, [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")], "ossify")
-            if path == "":
-                return self.send(200, json.dumps(state.report()).encode(), None, "ossify")
             if path == "/favicon.ico":
                 return self.send(200, b"", None, "ossify")
+            if path == "":
+                return self.let_in() and self.send(200, json.dumps(state.report()).encode(), None, "ossify")
             self.other()
 
         def other(self):
+            if not self.let_in():
+                return
             try:
                 raw = self.payload()
             except ValueError:
@@ -388,6 +401,8 @@ def make_handler(state):
 
         def do_POST(self):
             began = time.time()
+            if not self.let_in():
+                return
             try:
                 raw = self.payload()
             except ValueError:

@@ -157,6 +157,7 @@ def options():
     p.add_argument("--shadow", action="store_true", help="never answer, only report what would have been saved")
     p.add_argument("--port", type=whole(1), default=8787)
     p.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 so apps on other machines can reach it")
+    p.add_argument("--key", default=os.environ.get("OSSIFY_KEY"), help="a password callers must send in the X-Ossify-Key header (or set OSSIFY_KEY)")
     p.add_argument("--upstream", type=address, help="your AI provider's address (default: OpenAI, or Anthropic for Claude calls)")
     p.add_argument("--out", default="out", help="folder holding the trained model")
     p.add_argument("--log", default="logs.jsonl", help="where calls answered by the big AI are saved")
@@ -191,6 +192,8 @@ def run(args):
         raise SystemExit("--price-in and --price-out go together")
     if args.no_log and args.learn:
         raise SystemExit("--learn needs the saved calls, so it cannot be used with --no-log")
+    if args.key and len(args.key) < 16:
+        raise SystemExit("the key is too short, use at least 16 characters")
     model = Path(args.out) / "model.json"
     bundle = {"target": 0.95, "tasks": []}
     if model.is_file():
@@ -202,7 +205,7 @@ def run(args):
     log = None if args.no_log else args.log
     learn = {"every": args.learn, "data": args.data, "out": args.out, "kind": choose(args.model), "fixes": args.fixes} if args.learn else None
     state = State(bundle, args.upstream, log, args.check_every, shrink=args.shrink, learn=learn, shadow=args.shadow, cost=args.cost, cache=args.cache, cap=args.cap_output,
-                  price=(args.price_in, args.price_out) if args.price_in is not None else None, stats=Path(args.out) / ("shadow.json" if args.shadow else "stats.json"))
+                  price=(args.price_in, args.price_out) if args.price_in is not None else None, stats=Path(args.out) / ("shadow.json" if args.shadow else "stats.json"), key=args.key)
     try:
         server = serve(state, args.port, args.host)
     except OSError as e:
@@ -210,8 +213,10 @@ def run(args):
     where = "127.0.0.1" if args.host in ("127.0.0.1", "localhost") else lan() if args.host == "0.0.0.0" else args.host
     print(f"point your app at http://{where}:{args.port}/v1  (for Claude's own library, leave off the /v1)")
     print(f"live numbers: http://{where}:{args.port}/dashboard")
-    if where != "127.0.0.1":
-        print("open to other machines: keep this port inside your private network or behind a firewall", file=sys.stderr)
+    if args.key:
+        print("callers must send your key in the X-Ossify-Key header. For the live numbers, add # and your key to the end of that address")
+    elif where != "127.0.0.1":
+        print("open to other machines with no key: keep this port inside your private network, or set one with --key", file=sys.stderr)
     if not bundle["tasks"]:
         print("no model yet: every call goes to the big AI" + (f" and is saved to {log}. After a few hundred calls run: python3 ossify.pyz {log}" if log else ""))
     if args.shadow:

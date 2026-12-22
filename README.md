@@ -47,6 +47,8 @@ The big AI still answers every call. Open `http://127.0.0.1:8787/dashboard` to s
 
 If your app runs on another machine or in a container, add `--host 0.0.0.0` and use this machine's address. Keep the port inside your private network.
 
+If calls must reach it over the internet, for example from Supabase or Vercel functions, set a long random password in `OSSIFY_KEY`, put HTTPS in front of it, and have your app send it in an `X-Ossify-Key` header. Ossify removes that header before passing a call on.
+
 ## What it does with each call
 
 - A call it knows and is sure about is answered here. The reply has the same shape your provider uses, and an `X-Ossify-Tier` header says who answered: `code`, `model`, `cache` or `llm`.

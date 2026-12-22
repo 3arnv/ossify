@@ -29,7 +29,8 @@ const states={on:'Answering',trial:'Being tested',off:'Not a sorting task','swit
 const money=v=>'$'+(v>=100?Math.round(v).toLocaleString():v>=1?v.toFixed(2):v>0?v.toFixed(Math.min(7,Math.max(2,1-Math.floor(Math.log10(v))))).replace(/(\.\d\d+?)0+$/,'$1'):'0');
 const pc=v=>Math.round(v*100)+'%';
 function row(cells){const r=document.createElement('tr');for(const [text,cls] of cells){const d=document.createElement('td');if(cls==='chip on'||cls==='chip off'||cls==='chip'){const s=document.createElement('span');s.className=cls;s.textContent=text;d.append(s)}else{d.textContent=text;d.className=cls||'';if(cls==='t')d.title=text}r.append(d)}return r}
-async function tick(){let r;try{r=await(await fetch('/',{cache:'no-store'})).json()}catch(e){$('live').textContent='Not running';$('live').className='chip off';return}
+let K=decodeURIComponent(location.hash.slice(1));try{K=K||sessionStorage.k||'';sessionStorage.k=K}catch(e){}if(location.hash)history.replaceState(null,'',location.pathname);
+async function tick(){let r;try{const x=await fetch('/',{cache:'no-store',headers:K?{'X-Ossify-Key':K}:{}});if(x.status===403){$('live').textContent='Locked';$('live').className='chip off';$('note').hidden=false;$('note').textContent='Add # and your key to the end of this address, then press Enter and reload.';return}r=await x.json()}catch(e){$('live').textContent='Not running';$('live').className='chip off';return}
 $('live').textContent='Live';$('live').className='chip';const sh=r.mode==='shadow',local=r.code+r.model+r.cache,all=local+r.llm;
 $('mode').textContent=sh?'Shadow mode: only watching':r.mode==='on'?'On':'Collecting examples';$('mode').className='chip '+(sh?'sh':r.mode==='on'?'on':'');$('learn').hidden=!r.learning;
 const w=sh?r.shadow.would_answer:local;$('a').textContent=all.toLocaleString();$('b').textContent=all?pc(w/all):'0%';$('bl').textContent=sh?'could be answered without the big AI':'answered without the big AI';

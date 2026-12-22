@@ -596,3 +596,22 @@ def test_browser_app(tmp_path):
     finally:
         process.terminate()
         process.wait(10)
+
+
+def test_key_locks_everything(built, tmp_path, upstream):
+    url = run(serve(State(built[0], upstream, tmp_path / "log.jsonl", key="k" * 20), 0))
+    good = {"X-Ossify-Key": "k" * 20}
+    for headers in ({}, {"X-Ossify-Key": "wrong"}):
+        for path in ("/v1/chat/completions", "/v1/embeddings"):
+            with pytest.raises(urllib.error.HTTPError) as e:
+                post(url, path, chat(SYSTEM, "reset my password"), headers)
+            assert e.value.code == 403
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(urllib.request.Request(url + "/", headers=headers))
+        assert e.value.code == 403
+    assert Fake.hits == 0
+    assert post(url, "/v1/chat/completions", chat(SYSTEM, "reset my password"), good)[1]["X-Ossify-Tier"] != "llm"
+    post(url, "/v1/chat/completions", chat(SYSTEM, "zzz qqq"), good)
+    assert "x-ossify-key" not in {k.lower() for k in Fake.headers_seen}
+    with urllib.request.urlopen(url + "/health") as r:
+        assert json.load(r) == {"ok": True}
