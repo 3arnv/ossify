@@ -373,7 +373,7 @@ def make_handler(state):
             if path == "":
                 return self.send(200, json.dumps(state.report()).encode(), None, "ossify")
             if path == "/favicon.ico":
-                return self.send(404, b"", None, "ossify")
+                return self.send(200, b"", None, "ossify")
             self.other()
 
         def other(self):

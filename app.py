@@ -146,7 +146,7 @@ def make_handler(desk, token, home):
             report = WORK / "ossify_report.html"
             if url.path == "/report" and self.allowed(urllib.parse.parse_qs(url.query).get("t", [""])[0]) and report.is_file():
                 return self.send(200, report.read_bytes(), "text/html; charset=utf-8")
-            self.send(404, b'{"error":"not found"}')
+            self.send(200 if url.path == "/favicon.ico" else 404, b"" if url.path == "/favicon.ico" else b'{"error":"not found"}')
 
         def do_POST(self):
             size = int(self.headers.get("Content-Length") or 0)
@@ -200,7 +200,10 @@ def make_handler(desk, token, home):
             if path == "/stop":
                 if desk.serving():
                     desk.proxy.terminate()
-                    desk.proxy.wait(10)
+                    try:
+                        desk.proxy.wait(15)
+                    except subprocess.TimeoutExpired:
+                        desk.proxy.kill()
                 return {}
             raise ValueError("not found")
 
