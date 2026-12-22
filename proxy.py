@@ -421,8 +421,8 @@ def make_handler(state):
                     checking = state.local[key] % state.check_every == 0
                 if not checking:
                     data = json.dumps(form.reply(label, tier)).encode()
-                    self.send(200, data, None, tier)
                     state.count(key, tier, label, (time.time() - began) * 1000)
+                    self.send(200, data, None, tier)
                     return state.keep()
             memo = None
             if state.cache and not state.shadow and label is None and not body.get("stream"):
@@ -430,8 +430,8 @@ def make_handler(state):
                 memo = hashlib.sha256(json.dumps([path, who, body], sort_keys=True).encode()).hexdigest()
                 held = state.recalled(memo)
                 if held:
-                    self.send(200, held[0], held[1], "cache")
                     state.count(key, "cache", None, (time.time() - began) * 1000)
+                    self.send(200, held[0], held[1], "cache")
                     return state.keep()
             out = shorten(raw) if state.shrink else raw
             if body.get("stream"):
