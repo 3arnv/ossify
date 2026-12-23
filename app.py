@@ -22,6 +22,7 @@ import neural
 from core import tasks_of, unfit
 from data import INPUTS, OUTPUTS, find, read, table, text_of
 from demo_data import rows as demo_rows
+from export import export
 from pages import APP
 
 WORK = Path(os.environ.get("OSSIFY_WORK") or Path.home() / "Ossify")
@@ -127,8 +128,10 @@ def make_handler(desk, token, home):
         def log_message(self, *args):
             pass
 
-        def send(self, status, data, kind="application/json"):
+        def send(self, status, data, kind="application/json", name=None):
             self.send_response(status)
+            if name:
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
@@ -146,6 +149,12 @@ def make_handler(desk, token, home):
             report = WORK / "ossify_report.html"
             if url.path == "/report" and self.allowed(urllib.parse.parse_qs(url.query).get("t", [""])[0]) and report.is_file():
                 return self.send(200, report.read_bytes(), "text/html; charset=utf-8")
+            if url.path == "/ossify.js" and self.allowed(urllib.parse.parse_qs(url.query).get("t", [""])[0]):
+                try:
+                    export(WORK / "out" / "examples.jsonl", WORK / "ossify.js", 0.95, None, None, say=lambda text: None)
+                    return self.send(200, (WORK / "ossify.js").read_bytes(), "text/javascript; charset=utf-8", "ossify.js")
+                except (SystemExit, OSError) as e:
+                    return self.send(400, json.dumps({"error": str(e)}).encode())
             self.send(200 if url.path == "/favicon.ico" else 404, b"" if url.path == "/favicon.ico" else b'{"error":"not found"}')
 
         def do_POST(self):

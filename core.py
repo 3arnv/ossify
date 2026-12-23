@@ -298,8 +298,7 @@ def apply_fixes(tasks, fixes):
     return fixed
 
 
-def build(path, target=0.95, kind="simple", fixes=None, columns=None, before=None):
-    paths = path if isinstance(path, (list, tuple)) else [path]
+def build_groups(paths, fixes=None, columns=None, before=None):
     files = [read(p, **(columns or {}) if i == 0 else {})[0] for i, p in enumerate(paths)]
     groups = {system: dict(pairs) for system, pairs in tasks_of(files)}
     if not groups:
@@ -308,9 +307,13 @@ def build(path, target=0.95, kind="simple", fixes=None, columns=None, before=Non
     for task in (before or {}).get("tasks", []):
         if task["system"] in groups:
             fixed[task["system"]] = {**task.get("fixed", {}), **fixed[task["system"]]}
+    return sorted(((system, list(pairs.items())) for system, pairs in groups.items()), key=lambda t: -len(t[1])), fixed, groups
+
+
+def build(path, target=0.95, kind="simple", fixes=None, columns=None, before=None):
+    ordered, fixed, groups = build_groups(path if isinstance(path, (list, tuple)) else [path], fixes, columns, before)
     tasks, results, skipped = [], [], []
-    for system, pairs in sorted(groups.items(), key=lambda t: -len(t[1])):
-        rows = list(pairs.items())
+    for system, rows in ordered:
         reason = unfit(rows)
         if reason:
             skipped.append((len(rows), reason))

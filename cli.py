@@ -11,7 +11,7 @@ import threading
 import urllib.parse
 from pathlib import Path
 
-COMMANDS = ("scan", "build", "serve", "shrink", "prepare", "setup", "app", "demo")
+COMMANDS = ("scan", "build", "serve", "shrink", "prepare", "setup", "app", "demo", "export", "label")
 CHECK = 20
 
 
@@ -146,6 +146,20 @@ def options():
         p.add_argument("--fixes", help="a file of corrected examples, these always win")
         p.add_argument("--input-col", help="the column holding the message, if it is not found by itself")
         p.add_argument("--output-col", help="the column holding the AI's answer")
+    p = sub.add_parser("export", help="turn your examples into one code file for your app, no server needed")
+    p.add_argument("source", nargs="?", help="your examples (default: the ones from your last scan)")
+    p.add_argument("--file", default="ossify.js", help="the file to write, ending in .js or .ts")
+    p.add_argument("--target", type=share_of, default=0.95, help="how often it must match your AI, default 0.95")
+    p.add_argument("--fixes", help="a file of corrected examples, these always win")
+    p.add_argument("--input-col", help="the column holding the message, if it is not found by itself")
+    p.add_argument("--output-col", help="the column holding the AI's answer")
+    p = sub.add_parser("label", help="ask your AI to answer a list of messages, to make examples")
+    p.add_argument("source", help="a text file with one message per line, or a CSV or Excel file")
+    p.add_argument("--prompt", required=True, help="the instructions your app sends, as text or a file")
+    p.add_argument("--model", required=True, help="the AI model your app uses")
+    p.add_argument("--out", default="labeled.csv")
+    p.add_argument("--input-col", help="the column holding the message")
+    p.add_argument("--upstream", type=address, default="https://api.openai.com/v1", help="your AI provider's address, if it is not OpenAI")
     sub.add_parser("shrink", help="shorten a prompt").add_argument("prompt")
     p = sub.add_parser("prepare", help="turn your logs or export into a CSV ossify can learn from")
     p.add_argument("source")
@@ -252,6 +266,7 @@ def learn(args):
     swap(Path(args.out) / "summary.json", json.dumps(summary))
     print(f"saved the trained model in {args.out}/ (it holds your examples, so keep it private)")
     print("next, try it with no risk: python3 ossify.pyz serve --shadow" + (f" --out {args.out}" if args.out != "out" else ""))
+    print("or get one code file for your app, no server needed: python3 ossify.pyz export" + (f" {args.out}/examples.jsonl" if args.out != "out" else ""))
 
 
 def main():
@@ -291,6 +306,17 @@ def main():
             after = shrink(before)
             print(after)
             print(f"{len(before)} -> {len(after)} characters ({1 - len(after) / len(before) if before else 0:.0%} shorter)", file=sys.stderr)
+        elif args.command == "export":
+            from export import export
+            source = args.source or Path("out") / "examples.jsonl"
+            if not args.source and not source.is_file():
+                raise SystemExit("name the file with your examples: python3 ossify.pyz export tickets.csv")
+            if Path(args.file).suffix not in (".js", ".mjs", ".ts"):
+                raise SystemExit("--file must end in .js, .mjs or .ts")
+            export(source, args.file, args.target, args.fixes, {"input_col": args.input_col, "output_col": args.output_col})
+        elif args.command == "label":
+            from label import label
+            label(args)
         elif args.command == "prepare":
             from data import prepare
             prepare(args)

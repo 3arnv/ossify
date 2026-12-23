@@ -20,6 +20,7 @@ from pages import DASHBOARD
 OPENAI, ANTHROPIC = "https://api.openai.com/v1", "https://api.anthropic.com/v1"
 HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "expect", "accept-encoding", "proxy-authorization", "proxy-connection", "x-ossify-key"}
 TRIAL = 20
+BIGGEST, LOG_LIMIT = 100_000_000, 500_000_000
 
 
 class Stay(urllib.request.HTTPRedirectHandler):
@@ -56,7 +57,7 @@ class State:
         self.local = defaultdict(int)
         self.disabled = set()
         self.counts = {"code": 0, "model": 0, "cache": 0, "llm": 0}
-        self.errors = 0
+        self.errors, self.full = 0, set()
         self.seen, self.days = {}, {}
         self.events = deque(maxlen=40)
         self.started, self.saved_at = time.time(), 0
@@ -162,9 +163,12 @@ class State:
             self.events.append({"at": time.time(), "task": " ".join(key.split())[:60], "tier": tier, "label": label, "ms": round(ms)})
 
     def write(self, path, row):
-        if not path:
+        if not path or path in self.full:
             return
         try:
+            if os.path.exists(path) and os.path.getsize(path) > LOG_LIMIT:
+                self.full.add(path)
+                return say(f"{path} reached 500 MB, so no more calls are saved to it. Train on it, then move it away and restart")
             with self.files, os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
                 f.write(json.dumps(row) + "\n")
         except OSError as e:
@@ -297,13 +301,18 @@ def make_handler(state):
                 parts = []
                 while True:
                     size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                    if size < 0 or sum(map(len, parts)) + size > BIGGEST:
+                        raise ValueError
                     if not size:
                         while self.rfile.readline().strip():
                             pass
                         return b"".join(parts)
                     parts.append(self.rfile.read(size))
                     self.rfile.readline()
-            return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            size = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= size <= BIGGEST:
+                raise ValueError
+            return self.rfile.read(size)
 
         def target(self, path):
             if state.upstream:
@@ -394,7 +403,7 @@ def make_handler(state):
                 raw = self.payload()
             except ValueError:
                 self.close_connection = True
-                return self.send(400, b'{"error":{"message":"bad request body"}}')
+                return self.send(400, b'{"error":{"message":"bad or oversized request body"}}')
             self.relay(self.path[3:] if self.path.startswith("/v1/") else self.path, raw)
 
         do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = other
@@ -407,7 +416,7 @@ def make_handler(state):
                 raw = self.payload()
             except ValueError:
                 self.close_connection = True
-                return self.send(400, b'{"error":{"message":"bad request body"}}')
+                return self.send(400, b'{"error":{"message":"bad or oversized request body"}}')
             path = self.path[3:] if self.path.startswith("/v1/") else self.path
             form = formats.of(path.split("?")[0].rstrip("/"))
             try:

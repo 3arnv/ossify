@@ -67,6 +67,46 @@ python3 ossify.pyz tickets.csv --fixes fixes.csv
 
 A corrected message always gets the corrected answer. Answers that did not match the big AI are saved in `logs.jsonl.misses`, which is a good place to look for them.
 
+## Use it with no server
+
+If you cannot or do not want to run a server, get one code file instead:
+
+```
+python3 ossify.pyz export tickets.csv
+```
+
+This needs no `setup`. It writes `ossify.js` (use `--file ossify.ts` for TypeScript), which works in Node, Deno, browsers, and Supabase, Vercel or Cloudflare functions. It has no dependencies and calls nothing.
+
+```js
+import { sort } from "./ossify.js";
+
+const label = await sort(message, () => askMyAI(message), { shadow: true });
+```
+
+Give `sort` the same text your examples have in their `input` column. While `shadow` is on, your AI still answers everything and each comparison prints `ossify match` or `ossify MISMATCH`. Remove `shadow` to go live: `sort` then answers when it is sure, asks your AI when it is not, and still double-checks 1 in 20 (`checkEvery`). If your examples have more than one prompt, pick one with `{ task: 2 }`; `export` prints the numbers.
+
+It uses the simpler small model, so it answers fewer calls than the full version. On public test messages it had never seen:
+
+| Data | Examples | Answered | Matched |
+| --- | --- | --- | --- |
+| Bank support, 77 answers | 10,000 | 81% | 95% |
+| Voice commands, 18 answers | 11,500 | 66% | 97% |
+| Voice commands, 18 answers | 1,500 | 45% | 96% |
+| Voice commands, 4 answers | 1,000 | 38% | 97% |
+
+It is also easier to fool: between 3% and 13% of messages that had nothing to do with the task got an answer anyway. It cannot retrain or switch itself off, so watch the mismatches and export again when you have new examples. The file holds single words and short phrases from your examples, but no whole messages.
+
+## No saved examples?
+
+Make some from a list of messages, one per line. This asks your AI once per message, so it costs what those calls cost:
+
+```
+export OPENAI_API_KEY=...
+python3 ossify.pyz label messages.txt --prompt prompt.txt --model gpt-4o-mini
+```
+
+Use the prompt and model your app uses. Add `--upstream` for another OpenAI-style provider. If it stops, run it again and it carries on.
+
 ## Keep learning while it runs
 
 ```

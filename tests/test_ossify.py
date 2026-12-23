@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -615,3 +616,73 @@ def test_key_locks_everything(built, tmp_path, upstream):
     assert "x-ossify-key" not in {k.lower() for k in Fake.headers_seen}
     with urllib.request.urlopen(url + "/health") as r:
         assert json.load(r) == {"ok": True}
+
+
+NODE = shutil.which("node")
+
+
+@pytest.mark.skipif(not NODE, reason="needs node")
+@pytest.mark.parametrize("wrap", ["{}", "Classify the following support ticket: {} . Answer with one word only please."])
+def test_exported_file_gives_the_same_answers(tmp_path, wrap):
+    from export import build_groups, compact, export
+    rows = [{"input": wrap.format(r["input"]), "output": r["output"]} for r in demo_rows()]
+    write_csv(tmp_path / "t.csv", rows)
+    (tmp_path / "fixes.csv").write_text("input,output\nCafé “zebra” 😡 don’t!,refund\n", encoding="utf-8")
+    lines = []
+    export(tmp_path / "t.csv", tmp_path / "ossify.js", 0.95, tmp_path / "fixes.csv", None, say=lines.append)
+    groups, fixed, _ = build_groups([tmp_path / "t.csv"], tmp_path / "fixes.csv")
+    task = compact(groups[0][1], 0.95, fixed[None])[0]
+    asks = [r["input"] for r in rows[:300]] + ["Café “zebra” 😡 don’t!", "", " ", "write me a poem about zebras", "İstanbul Straße ²³ e\u0301"]
+    (tmp_path / "asks.json").write_text(json.dumps(asks), encoding="utf-8")
+    (tmp_path / "run.mjs").write_text("""
+import fs from "fs";
+import { answer, sort } from "./ossify.js";
+const asks = JSON.parse(fs.readFileSync("asks.json"));
+const out = asks.map((x) => answer(x));
+const known = asks[out.findIndex((x) => x)];
+const checks = [];
+const onCheck = (c) => checks.push(c.same);
+let calls = 0;
+const ai = async () => { calls++; return "**Zzz.**"; };
+const live = await sort(known, ai, { checkEvery: Infinity });
+const before = calls;
+const shadow = await sort(known, ai, { shadow: true, onCheck });
+const passed = await sort("totally unknown zebra words", ai);
+const down = await sort(known, async () => { throw new Error("x"); }, { checkEvery: 1 });
+console.log(JSON.stringify({ out, live, before, shadow, passed, down, checks }));
+""")
+    got = json.loads(subprocess.run([NODE, "run.mjs"], cwd=tmp_path, check=True, capture_output=True, encoding="utf-8").stdout)
+    assert got["out"] == [answer(task, x)[0] for x in asks]
+    assert got["out"][300] == "refund" and got["out"][301:304] == [None] * 3
+    assert sum(x is not None for x in got["out"][:300]) > 200
+    assert got["live"] == got["down"] != "**Zzz.**" and got["before"] == 0
+    assert got["shadow"] == got["passed"] == "**Zzz.**" and got["checks"] == [False]
+    assert demo_rows()[0]["input"] not in (tmp_path / "ossify.js").read_text()
+
+
+def test_label_makes_examples_and_resumes(tmp_path, upstream):
+    Fake.reply = staticmethod(label_reply)
+    (tmp_path / "list.txt").write_text("".join(r["input"] + "\n" for r in demo_rows()[:90]))
+    run_it = lambda **env: subprocess.run([sys.executable, ROOT / "cli.py", "label", "list.txt", "--prompt", SYSTEM, "--model", "m", "--upstream", upstream],
+                                          cwd=tmp_path, capture_output=True, text=True, env={**os.environ, **env})
+    assert "OPENAI_API_KEY" in run_it(OPENAI_API_KEY="").stderr
+    assert run_it(OPENAI_API_KEY="k").returncode == 0
+    count = Fake.hits
+    rows = read(tmp_path / "labeled.csv")[0]
+    assert len(rows) == count and rows[0]["system"] == SYSTEM
+    run_it(OPENAI_API_KEY="k")
+    assert Fake.hits == count
+    Fake.code = 401
+    (tmp_path / "list.txt").write_text("something new\n")
+    done = run_it(OPENAI_API_KEY="k")
+    assert "401" in done.stderr and "Traceback" not in done.stderr
+
+
+def test_bad_sizes_are_refused(built, tmp_path, upstream):
+    import socket
+    server = serve(State(built[0], upstream, tmp_path / "log.jsonl"), 0)
+    run(server)
+    for size in ("-1", "999999999999", "abc"):
+        with socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as s:
+            s.sendall(f"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: {size}\r\n\r\n".encode())
+            assert b" 400 " in s.recv(200)
