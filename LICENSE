@@ -1,0 +1,27 @@
+Ossify License: free for now
+
+Copyright (c) 2026 Arnav, Ossify (tryossify.com). All rights reserved except as written below.
+
+1. Free for now
+Ossify is free to download, run, read and change, including on real systems. This is true while Ossify is in its early period. Paid terms, such as a share of the money you save, may start for new versions later. Any version you already have keeps the terms it came with. Nothing is charged today.
+
+2. Paid terms later
+When paid terms start, they will be posted at tryossify.com and in the LICENSE file of that version. Using a new version after that means accepting them. To ask about a deal now, write to arnavarvind4@gmail.com.
+
+3. What you may not do
+- Run Ossify, or a copy of it, as a service for other people. Using it inside your own company is fine.
+- Sell it, rent it, or give it away as your own.
+- Build a product that competes with Ossify from its code.
+- Remove or hide this license or the copyright line.
+
+4. Your data and your results
+Your data, your trained files, and the files Ossify writes about your data belong to you. Ossify does not send them to us. It only sends what you tell it to send to your own AI provider.
+
+5. Other software
+Ossify can download the BAAI/bge-small-en-v1.5 model, which has its own MIT license. That license stays with that model and is not changed by this one.
+
+6. No promises
+Ossify is given as it is. There is no warranty of any kind. You use it at your own risk, and the copyright holder is not responsible for any loss, including wrong answers, from using it.
+
+7. Changes and ending
+These terms apply to the version you downloaded. If you break them, your permission ends. Later versions may have different terms.

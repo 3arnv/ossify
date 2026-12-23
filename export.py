@@ -53,7 +53,8 @@ def pack(task):
             "fixed": {scrambled(x): y for x, y in task["fixed"].items()}, "names": "\n".join(names), "weights": base64.b64encode(raw).decode()}
 
 
-CODE = r'''const tasks: any[] = DATA;
+CODE = r'''// Made with Ossify. License: https://tryossify.com/license
+const tasks: any[] = DATA;
 
 const words = (text: string): string[] => text.normalize("NFKC").replace(/\u2019/g, "'").toLowerCase().match(/[\p{L}\p{N}_']+/gu) ?? [];
 
