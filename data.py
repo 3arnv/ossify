@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import io
 import json
 import re
@@ -58,43 +59,107 @@ def flat(value):
 
 def said(value):
     if not isinstance(value, dict):
+        if isinstance(value, list) and value and isinstance(value[-1], dict) and value[-1].get("role") == "assistant":
+            return said(value[-1])
         return flat(value)
+    calls = value.get("tool_calls")
+    if isinstance(calls, list) and calls:
+        return (calls[0].get("function") or {}).get("arguments") if len(calls) == 1 and isinstance(calls[0], dict) else None
     if isinstance(value.get("body"), dict):
         return said(value["body"])
     if isinstance(value.get("choices"), list) and value["choices"]:
         first = value["choices"][0]
-        return flat((first.get("message") or {}).get("content")) if isinstance(first, dict) else None
+        return said(first.get("message")) if isinstance(first, dict) else None
     if isinstance(value.get("output"), list):
         parts = [flat(item.get("content")) for item in value["output"] if isinstance(item, dict) and item.get("type") == "message"]
         return "".join(p for p in parts if p) or None
+    if isinstance(value.get("content"), list):
+        used = [part for part in value["content"] if isinstance(part, dict) and part.get("type") == "tool_use"]
+        if used:
+            return json.dumps(used[0].get("input")) if len(used) == 1 else None
+        value = {**value, "content": [part for part in value["content"] if not (isinstance(part, dict) and part.get("type") in ("thinking", "redacted_thinking"))]}
     for key in ("content", "text", "output"):
         if flat(value.get(key)) is not None:
             return flat(value[key])
     return None
 
 
+def print_of(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:8]
+
+
+def single(messages, system):
+    systems, others = [system] if system else [], []
+    for m in messages:
+        if m["role"] in ("system", "developer"):
+            systems.append(flat(m["content"]))
+        else:
+            others.append((m["role"], flat(m["content"]), len(m.keys() & {"tool_calls", "tool_call_id", "function_call"})))
+    roles = [role for role, _, _ in others]
+    if None in systems or not 0 < len(others) < 60 or roles != (["user", "assistant"] * len(roles))[:len(roles)] or roles[-1] != "user" or any(text is None or extra for _, text, extra in others):
+        return None
+    turns = [text for _, text, _ in others[:-1]]
+    if turns:
+        systems.append(f"[after {len(turns)} example messages, {print_of(turns)}]")
+    return ("\n".join(systems), others[-1][1], bool(turns)) if others[-1][1].strip() else None
+
+
+def shape(body):
+    settings = body.get("generationConfig") or {}
+    wanted = [body.get("tools"), (body.get("response_format") or {}).get("json_schema"), ((body.get("text") or {}).get("format") or {}).get("schema"),
+              (body.get("output_config") or {}).get("format"), body.get("output_format"), settings.get("responseSchema"), settings.get("responseJsonSchema")]
+    return f"[answer format {print_of([w for w in wanted if w])}]" if any(wanted) else None
+
+
+def unpacked(value):
+    if isinstance(value, str) and value.lstrip()[:1] in ("{", "["):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def turns_in(value):
+    return isinstance(value, dict) and "messages" in value or isinstance(value, list) and bool(value) and all(isinstance(m, dict) and "role" in m for m in value)
+
+
+def reply_in(value):
+    inner = unpacked(value)
+    if turns_in(inner) or isinstance(inner, dict) and ({"role", "choices"} & set(inner) or inner.get("type") == "message" or inner.get("object") == "response"):
+        return said(inner)
+    if isinstance(value, dict) and said(value) is None:
+        return json.dumps(value) if value and not {"content", "text", "output", "body", "tool_calls"} & set(value) else None
+    return said(value)
+
+
 def from_chat(record):
     holder = record
-    for key in ("request", "body"):
-        if isinstance(holder.get(key), dict) and "messages" in holder[key]:
-            holder = holder[key]
+    for key in ("request", "body", "input", "inputs", "prompt", "messages"):
+        inner = unpacked(holder.get(key))
+        if isinstance(inner, list) and inner and all(isinstance(m, dict) and "role" in m for m in inner):
+            inner = {**holder, "messages": inner} if key != "messages" else {**holder, key: inner}
+        if isinstance(inner, dict) and "messages" in inner:
+            holder = inner
     messages = holder.get("messages")
     if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
         return None
-    system = [flat(holder.get("system"))] + [flat(m.get("content")) for m in messages if m.get("role") in ("system", "developer")]
-    users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
-    if len(users) != 1:
-        return "skip", "more than one user message" if users else "no user message", None
-    output = None
-    after = messages[users[0] + 1:]
-    if after and after[-1].get("role") == "assistant":
-        output = flat(after[-1].get("content"))
-    for key in ("response", "output", "completion", "result"):
-        if output is None and key in record:
-            output = said(record[key])
+    output, asked = None, messages
+    if messages and messages[-1].get("role") == "assistant":
+        output, asked = said(messages[-1]), messages[:-1]
+    try:
+        found = single(asked, flat(holder.get("system")))
+    except KeyError:
+        found = None
+    if not found:
+        return "skip", "a longer chat, or no user message", None
+    for key in ("response", "output", "outputs", "completion", "result"):
+        if output is None and record.get(key):
+            output = reply_in(record[key])
     if output is None and "choices" in record:
         output = said(record)
-    return "\n".join(s for s in system if s), flat(messages[users[0]].get("content")), output
+    system = "\n".join(filter(None, (found[0], shape(holder) if isinstance(holder.get("tools") or holder.get("response_format"), (list, dict)) else None)))
+    return system, found[1], output, found[2]
 
 
 def excel(path):
@@ -103,7 +168,7 @@ def excel(path):
             names = z.namelist()
             shared = []
             if "xl/sharedStrings.xml" in names:
-                shared = ["".join(t.text or "" for t in item.iter(SHEET + "t")) for item in ElementTree.fromstring(z.read("xl/sharedStrings.xml"))]
+                shared = ["".join(t.text or "" for part in item if part.tag != SHEET + "rPh" for t in part.iter(SHEET + "t")) for item in ElementTree.fromstring(z.read("xl/sharedStrings.xml"))]
             sheets = sorted((n for n in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)), key=lambda n: int(re.findall(r"\d+", n)[0]))
             root = ElementTree.fromstring(z.read(sheets[0]))
     except (zipfile.BadZipFile, IndexError, KeyError, ElementTree.ParseError):
@@ -129,8 +194,9 @@ def table(path, text):
     if text is None:
         return (row for row in excel(path) if any(c.strip() for c in row))
     csv.field_size_limit(2 ** 31 - 1)
-    first = re.sub(r'"[^"]*"', "", text.lstrip().split("\n", 1)[0])
-    mark = max(",;\t|", key=first.count)
+    told = re.match(r"\s*\"?sep=(.)\"?\r?\n", text)
+    text = text[told.end():] if told else text
+    mark = told[1] if told else max(",;\t|", key=re.sub(r'"[^"]*"', "", text.lstrip().split("\n", 1)[0]).count)
     return (row for row in csv.reader(io.StringIO(text.replace("\0", ""), newline=""), delimiter=mark) if any(c.strip() for c in row))
 
 
@@ -174,7 +240,9 @@ def records(path, input_col=None, output_col=None, say=None):
             say(f"message column: {given}, answer column: {wanted}" + (f", instructions column: {system}" if system else ""))
         at = [keys.index(k) if k else None for k in (system, given, wanted)]
         for row in rows:
-            yield tuple(row[i] if i is not None and i < len(row) else None for i in at)
+            before, text, output = (row[i] if i is not None and i < len(row) else None for i in at)
+            chat = from_chat({"system": before, "input": text, "output": output}) if turns_in(unpacked(text)) else None
+            yield chat or (before, text, reply_in(output))
         return
     items, bad = objects(text)
     for _ in range(bad):
@@ -190,15 +258,15 @@ def records(path, input_col=None, output_col=None, say=None):
         given = find(record, INPUTS, input_col)
         wanted = find(record, OUTPUTS, output_col, given)
         system = next((k for k in record if k.strip().lower() in SYSTEMS), None)
-        yield record.get(system) if system else None, flat(record.get(given)), said(record.get(wanted)) if wanted else None
+        yield record.get(system) if system else None, flat(record.get(given)), reply_in(record.get(wanted)) if wanted else None
 
 
 def read(path, input_col=None, output_col=None, default=None, say=None):
     path = Path(path)
     if not path.is_file():
         raise SystemExit(f"cannot find the file {path}")
-    rows, skipped = [], Counter()
-    for system, text, output in records(path, input_col, output_col, say):
+    rows, skipped, chats = [], Counter(), Counter()
+    for system, text, output, *turns in records(path, input_col, output_col, say):
         if system == "skip" and output is None:
             skipped[text] += 1
         elif not text or not text.strip():
@@ -209,8 +277,12 @@ def read(path, input_col=None, output_col=None, default=None, say=None):
             system = flat(system)
             if default and not (system or "").strip():
                 system = default
-            rows.append({"system": system, "input": text.strip(), "output": output.strip()})
-    return rows, skipped
+            chats[system] += any(turns)
+            rows.append(({"system": system, "input": text.strip(), "output": output.strip()}, any(turns)))
+    kept = [row for row, turns in rows if not turns or chats[row["system"]] >= 5]
+    if len(kept) < len(rows):
+        skipped["a longer chat, or no user message"] += len(rows) - len(kept)
+    return kept, skipped
 
 
 def instructions(value):

@@ -2,25 +2,29 @@ import hashlib
 import hmac
 import http.client
 import json
-import math
 import os
 import sys
+import ssl
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import OrderedDict, defaultdict, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import formats
-from core import NO_SYSTEM, answer, build, canon, save, shrink, stamp, swap
+from core import NO_SYSTEM, answer, build, canon, failing, save, shrink, stamp, swap
 from pages import DASHBOARD
 
-OPENAI, ANTHROPIC = "https://api.openai.com/v1", "https://api.anthropic.com/v1"
+OPENAI, ANTHROPIC, GOOGLE = "https://api.openai.com/v1", "https://api.anthropic.com/v1", "https://generativelanguage.googleapis.com"
 HOP = {"host", "content-length", "connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "expect", "accept-encoding", "proxy-authorization", "proxy-connection", "x-ossify-key"}
 TRIAL = 20
-BIGGEST, LOG_LIMIT = 100_000_000, 500_000_000
+CHATS = "(chats and other calls)"
+BIGGEST, LOG_LIMIT, KEPT = 100_000_000, 500_000_000, 1_000_000
+EXAMPLES = 3
+HOME = {"127.0.0.1", "localhost", "[::1]", "host.docker.internal"}
 
 
 class Stay(urllib.request.HTTPRedirectHandler):
@@ -31,17 +35,80 @@ class Stay(urllib.request.HTTPRedirectHandler):
 OPENER = urllib.request.build_opener(Stay)
 
 
+class Wire:
+    def __init__(self):
+        self.idle, self.lock, self.trust = defaultdict(list), threading.Lock(), None
+
+    def fresh(self, scheme, place):
+        if scheme == "http":
+            return http.client.HTTPConnection(place, timeout=600)
+        self.trust = self.trust or ssl.create_default_context()
+        return http.client.HTTPSConnection(place, timeout=600, context=self.trust)
+
+    def take(self, spot):
+        with self.lock:
+            while self.idle[spot]:
+                line, since = self.idle[spot].pop()
+                if time.time() - since < 20:
+                    return line
+                line.close()
+
+    def give(self, spot, line):
+        with self.lock:
+            if len(self.idle[spot]) < 64:
+                return self.idle[spot].append((line, time.time()))
+        line.close()
+
+    def call(self, method, url, body, headers):
+        spot = (url.scheme, url.netloc)
+        path = (url.path or "/") + (f"?{url.query}" if url.query else "")
+        line = self.take(spot)
+        if line:
+            try:
+                line.request(method, path, body, headers)
+                return Reply(self, spot, line, line.getresponse())
+            except (ConnectionError, http.client.BadStatusLine, http.client.CannotSendRequest, ssl.SSLEOFError):
+                line.close()
+        line = self.fresh(*spot)
+        try:
+            line.request(method, path, body, headers)
+            return Reply(self, spot, line, line.getresponse())
+        except BaseException:
+            line.close()
+            raise
+
+
+class Reply:
+    def __init__(self, wire, spot, line, got):
+        self.wire, self.spot, self.line, self.got = wire, spot, line, got
+        self.status, self.headers, self.read, self.read1 = got.status, got.headers, got.read, got.read1
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        if self.got.isclosed() and not self.got.will_close:
+            self.wire.give(self.spot, self.line)
+        else:
+            self.got.close()
+            self.line.close()
+
+
+WIRE = Wire()
+
+
+def reach(method, address, body, headers):
+    url = urllib.parse.urlsplit(address)
+    if urllib.request.getproxies().get(url.scheme) and not urllib.request.proxy_bypass(url.hostname or ""):
+        try:
+            return OPENER.open(urllib.request.Request(address, body, headers, method=method), timeout=600)
+        except urllib.error.HTTPError as e:
+            return e
+    return WIRE.call(method, url, body, headers)
+
+
 def say(text):
     print(text, file=sys.stderr, flush=True)
-
-
-def failing(checks, target):
-    n, wrong = len(checks), len(checks) - sum(checks)
-    if n < 5 or wrong < 3:
-        return False
-    miss = 1 - target
-    luck = 1 - sum(math.comb(n, k) * miss ** k * target ** (n - k) for k in range(wrong))
-    return luck < 0.001
 
 
 class State:
@@ -51,7 +118,7 @@ class State:
         self.learn, self.fresh, self.building, self.learned = learn, 0, False, None
         self.upstream, self.log, self.check_every = upstream.rstrip("/") if upstream else None, log, check_every
         self.lock, self.files = threading.Lock(), threading.Lock()
-        self.memo, self.uncapped = OrderedDict(), set()
+        self.memo, self.uncapped, self.openings = OrderedDict(), set(), OrderedDict()
         self.recent = defaultdict(lambda: deque(maxlen=100))
         self.trials, self.links = defaultdict(list), {}
         self.local = defaultdict(int)
@@ -111,6 +178,15 @@ class State:
         if None in self.tasks:
             return self.tasks[None], self.links.get(key, "trial")
         return None, "none"
+
+    def repeats(self, key):
+        if key in self.tasks:
+            return True
+        with self.lock:
+            self.openings[key] = self.openings.pop(key, 0) + 1
+            while len(self.openings) > 5000:
+                self.openings.popitem(last=False)
+            return self.openings[key] > EXAMPLES
 
     def trial(self, key, same):
         with self.lock:
@@ -281,6 +357,7 @@ def is_json(text):
 def make_handler(state):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
         timeout = 900
 
         def log_message(self, *args):
@@ -317,16 +394,13 @@ def make_handler(state):
         def target(self, path):
             if state.upstream:
                 return state.upstream + path
+            if self.headers.get("x-goog-api-key") or path.startswith("/v1beta/"):
+                return GOOGLE + (path if path.startswith("/v1") else "/v1" + path)
             claude = self.headers.get("anthropic-version") or self.headers.get("x-api-key")
             return (ANTHROPIC if claude else OPENAI) + path
 
         def open(self, path, raw):
-            headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
-            request = urllib.request.Request(self.target(path), raw or None, headers, method=self.command)
-            try:
-                return OPENER.open(request, timeout=600)
-            except urllib.error.HTTPError as e:
-                return e
+            return reach(self.command, self.target(path), raw or None, {k: v for k, v in self.headers.items() if k.lower() not in HOP})
 
         def back(self, headers):
             return [(k, v) for k, v in headers.items() if k.lower() not in HOP | {"date", "server"}]
@@ -339,11 +413,12 @@ def make_handler(state):
             with self.open(path, raw) as r:
                 return r.status, r.read(), self.back(r.headers)
 
-        def relay(self, path, raw):
+        def relay(self, path, raw, keep=False):
             try:
                 r = self.open(path, raw)
             except (OSError, http.client.HTTPException) as e:
                 return self.failed(e)
+            kept, size = [], 0
             with r:
                 self.send_response(r.status)
                 for name, value in self.back(r.headers):
@@ -357,6 +432,8 @@ def make_handler(state):
                     self.close_connection = True
                     self.send_header("Connection", "close")
                 self.end_headers()
+                if bare:
+                    r.read()
                 while not bare:
                     try:
                         piece = r.read1(65536) if hasattr(r, "read1") else r.read(65536)
@@ -367,9 +444,12 @@ def make_handler(state):
                         self.wfile.write(f"{len(piece):x}\r\n".encode() + piece + b"\r\n")
                     else:
                         self.wfile.write(piece)
-                    self.wfile.flush()
                     if not piece:
                         break
+                    size += len(piece)
+                    if keep and size <= KEPT:
+                        kept.append(piece)
+            return (b"".join(kept) if size <= KEPT else b"") if r.status == 200 else None
 
         def handle_one_request(self):
             try:
@@ -393,6 +473,8 @@ def make_handler(state):
             if path == "/favicon.ico":
                 return self.send(200, b"", None, "ossify")
             if path == "":
+                if not state.key and self.server.server_address[0] == "127.0.0.1" and self.headers.get("Host", "").rsplit(":", 1)[0] not in HOME:
+                    return self.send(403, b'{"error":{"message":"open this with 127.0.0.1 or localhost"}}', None, "ossify")
                 return self.let_in() and self.send(200, json.dumps(state.report()).encode(), None, "ossify")
             self.other()
 
@@ -425,8 +507,14 @@ def make_handler(state):
                 body = None
             if not isinstance(body, dict):
                 return self.relay(path, raw)
+            streamed = form.streams(path, body)
             task = formats.understand(form, body)
-            key = (stamp(task[0]) or NO_SYSTEM) if task else "(chats and other calls)"
+            if task and form is formats.Gemini and streamed and "alt=sse" not in path:
+                task = None
+            key = (stamp(task[0]) or NO_SYSTEM) if task else CHATS
+            if task and task[2] and not state.repeats(key):
+                task, key = None, CHATS
+            tool = task[3] if task else None
             found, status = state.find(key) if task else (None, "none")
             label, tier = None, "llm"
             if found and status != "off":
@@ -435,22 +523,21 @@ def make_handler(state):
                 except Exception as e:
                     say(f"the small model failed, using the big AI: {e}")
                     label = None
-                if label is not None and form.json_mode(body) and not is_json(label):
+                if label is not None and (tool or form.json_mode(body)) and not is_json(label):
                     label = None
             watching = state.shadow or status == "trial" or key in state.disabled
-            checking = False
             if label is not None and not watching:
                 with state.lock:
                     state.local[key] += 1
                     checking = state.local[key] % state.check_every == 0
                 if not checking:
-                    data = json.dumps(form.reply(label, tier)).encode()
+                    data = form.stream(label, tier, body, tool) if streamed else json.dumps(form.reply(label, tier, body, tool)).encode()
                     state.count(key, tier, label, (time.time() - began) * 1000)
-                    self.send(200, data, None, tier)
+                    self.send(200, data, [("Content-Type", "text/event-stream; charset=utf-8"), ("Cache-Control", "no-cache")] if streamed else None, tier)
                     return state.keep()
             memo = None
-            if state.cache and not state.shadow and label is None and not body.get("stream"):
-                who = self.headers.get("Authorization") or self.headers.get("x-api-key") or ""
+            if state.cache and not state.shadow and label is None and not streamed:
+                who = [self.headers.get(name) or "" for name in ("Authorization", "x-api-key", "api-key", "x-goog-api-key")]
                 memo = hashlib.sha256(json.dumps([path, who, body], sort_keys=True).encode()).hexdigest()
                 held = state.recalled(memo)
                 if held:
@@ -458,9 +545,12 @@ def make_handler(state):
                     self.send(200, held[0], held[1], "cache")
                     return state.keep()
             out = shorten(raw) if state.shrink else raw
-            if body.get("stream"):
-                self.relay(path, out)
-                state.count(key, "llm", None, (time.time() - began) * 1000)
+            if streamed:
+                whole = self.relay(path, out, True)
+                if whole is None:
+                    state.errors += 1
+                else:
+                    self.settle(form, key, task, label, status, found, began, *formats.outcome(form, whole, True))
                 return state.keep()
             capped = self.capped(form, body, out, found if status == "on" else None)
             try:
@@ -470,30 +560,35 @@ def make_handler(state):
                     code, data, headers = self.forward(path, out)
             except (OSError, http.client.HTTPException) as e:
                 return self.failed(e)
-            output, used, done = formats.outcome(form, data) if code == 200 else (None, None, False)
-            if memo and code == 200 and done:
-                state.remember(memo, data, headers)
             if code == 200:
-                state.count(key, "llm", None, (time.time() - began) * 1000, used)
+                output, used, done = formats.outcome(form, data)
+                if memo and done:
+                    state.remember(memo, data, headers)
+                self.settle(form, key, task, label, status, found, began, output, used, done)
             else:
                 state.errors += 1
-            if task and output and done:
-                state.record(None if found and None in state.tasks and found is state.tasks[None] and status == "on" else key, task[1], output)
-                if label is not None:
-                    same = canon(output) == canon(label)
-                    if state.shadow and key not in state.disabled:
-                        with state.lock:
-                            seen = state.about(key)
-                            seen["would"] += 1
-                            seen["would_agreed"] += same
-                    if status == "trial":
-                        state.trial(key, same)
-                    else:
-                        state.compare(key, same)
-                    if not same and state.links.get(key) != "off":
-                        state.miss(task[1], label, output)
             self.send(code, data, headers)
             state.keep()
+
+        def settle(self, form, key, task, label, status, found, began, output, used, done):
+            state.count(key, "llm", None, (time.time() - began) * 1000, used)
+            if not (task and output and done):
+                return
+            state.record(None if found and None in state.tasks and found is state.tasks[None] and status == "on" else key, task[1], output)
+            if label is None:
+                return
+            same = canon(output) == canon(label)
+            if state.shadow and key not in state.disabled:
+                with state.lock:
+                    seen = state.about(key)
+                    seen["would"] += 1
+                    seen["would_agreed"] += same
+            if status == "trial":
+                state.trial(key, same)
+            else:
+                state.compare(key, same)
+            if not same and state.links.get(key) != "off":
+                state.miss(task[1], label, output)
 
         def capped(self, form, body, raw, found):
             if not state.cap or not found or not form.caps or any(c in body for c in form.caps) or str(body.get("model")) in state.uncapped:

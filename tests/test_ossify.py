@@ -356,7 +356,7 @@ def test_all_other_endpoints_pass_through(built, tmp_path, upstream):
 def test_streaming_arrives_as_it_is_written(built, tmp_path, upstream):
     import time
     url = run(serve(State(built[0], upstream, tmp_path / "log.jsonl"), 0))
-    request = urllib.request.Request(url + "/v1/chat/completions", json.dumps({**chat(SYSTEM, "reset my password"), "stream": True}).encode())
+    request = urllib.request.Request(url + "/v1/chat/completions", json.dumps({**chat(SYSTEM, "zzz qqq"), "stream": True}).encode())
     began = time.time()
     with urllib.request.urlopen(request) as r:
         r.read(4)
@@ -590,6 +590,18 @@ def test_browser_app(tmp_path):
                 break
             time.sleep(0.5)
         assert state["code"] == 0 and state["summary"]["share"] > 0.3
+        assert state["summary"]["saved"] is None
+        post(url, "/export", {"kind": ".py"}, token)
+        for _ in range(600):
+            state = json.loads(post(url, "/progress", {}, token)[0])
+            if state["done"]:
+                break
+            time.sleep(0.2)
+        assert state["code"] == 0 and state["summary"]
+        with urllib.request.urlopen(f"{url}/file?kind=.py&t={seen[2]}") as r:
+            assert b"def sort" in r.read()
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(f"{url}/file?kind=.py&t=no")
         port = json.loads(post(url, "/serve", {}, token)[0])["port"]
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/") as r:
             assert json.load(r)["mode"] == "shadow"
@@ -624,49 +636,234 @@ NODE = shutil.which("node")
 @pytest.mark.skipif(not NODE, reason="needs node")
 @pytest.mark.parametrize("wrap", ["{}", "Classify the following support ticket: {} . Answer with one word only please."])
 def test_exported_file_gives_the_same_answers(tmp_path, wrap):
-    from export import build_groups, compact, export
+    import importlib.util
+    from core import build_groups, learn
+    from export import export
     rows = [{"input": wrap.format(r["input"]), "output": r["output"]} for r in demo_rows()]
     write_csv(tmp_path / "t.csv", rows)
     (tmp_path / "fixes.csv").write_text("input,output\nCafé “zebra” 😡 don’t!,refund\n", encoding="utf-8")
-    lines = []
-    export(tmp_path / "t.csv", tmp_path / "ossify.js", 0.95, tmp_path / "fixes.csv", None, say=lines.append)
+    for kind in (".js", ".cjs", ".py", ".ts"):
+        export(tmp_path / "t.csv", tmp_path / f"ossify{kind}", 0.95, tmp_path / "fixes.csv", None, say=lambda text: None)
     groups, fixed, _ = build_groups([tmp_path / "t.csv"], tmp_path / "fixes.csv")
-    task = compact(groups[0][1], 0.95, fixed[None])[0]
-    asks = [r["input"] for r in rows[:300]] + ["Café “zebra” 😡 don’t!", "", " ", "write me a poem about zebras", "İstanbul Straße ²³ e\u0301"]
+    task = learn(None, groups[0][1], 0.95, fixed=fixed[None])[0]
+    asks = [r["input"] for r in rows[:300]] + ["Café “zebra” 😡 don’t!", "", " ", "write me a poem about zebras", "İstanbul Straße ²³ e\u0301 退款给我 कार्ड คืนเงิน", "refund order 48213 please"]
     (tmp_path / "asks.json").write_text(json.dumps(asks), encoding="utf-8")
+    (tmp_path / "package.json").write_text('{"type": "module"}')
     (tmp_path / "run.mjs").write_text("""
 import fs from "fs";
 import { answer, sort } from "./ossify.js";
+import old from "./ossify.cjs";
 const asks = JSON.parse(fs.readFileSync("asks.json"));
 const out = asks.map((x) => answer(x));
 const known = asks[out.findIndex((x) => x)];
-const checks = [];
-const onCheck = (c) => checks.push(c.same);
+const checks = [], seen = [], wait = () => new Promise((r) => setTimeout(r, 5));
+const onCheck = (c) => checks.push(c.same), quiet = { onCheck: () => {} };
 let calls = 0;
 const ai = async () => { calls++; return "**Zzz.**"; };
 const live = await sort(known, ai, { checkEvery: Infinity });
 const before = calls;
-const shadow = await sort(known, ai, { shadow: true, onCheck });
-const passed = await sort("totally unknown zebra words", ai);
+const shadow = await sort(known, ai, { shadow: true, onCheck, onAI: (m, a) => seen.push([m, a]) });
+const passed = await sort("totally unknown zebra words", ai, { onAI: (m, a) => seen.push([m, a]) });
 const down = await sort(known, async () => { throw new Error("x"); }, { checkEvery: 1 });
-const seen = [];
-await sort(known, ai, { shadow: true, onCheck: () => {}, onAI: (m, a) => seen.push([m, a]) });
-await sort("totally unknown zebra words", ai, { onAI: (m, a) => seen.push([m, a]) });
-const strict = out.filter((x, i) => answer(asks[i], 1, 0.999) !== null).length;
-const liar = async () => "nope";
-for (let i = 0; i < 6; i++) await sort(known, liar, { checkEvery: 1, onCheck: () => {} });
-const stopped = await sort(known, ai, { checkEvery: Infinity, onCheck: () => {} });
-console.log(JSON.stringify({ out, live, before, shadow, passed, down, checks, seen: seen.length, strict, stopped }));
+const rough = await sort(known, ai, { shadow: true, onCheck: async () => { throw new Error("x"); }, onAI: async () => { throw new Error("x"); } });
+await wait();
+for (let i = 0; i < 100; i++) await sort(known, async () => i % 25 ? live : "zzz", { checkEvery: 1, ...quiet });
+const steady = await sort(known, ai, { checkEvery: Infinity });
+for (let i = 0; i < 12; i++) await sort(known, async () => "nope", { checkEvery: 1, ...quiet });
+const stopped = await sort(known, ai, { checkEvery: Infinity, ...quiet });
+for (let i = 0; i < 100; i++) await sort(known, async () => live, { checkEvery: 1, ...quiet });
+const back = await sort(known, ai, { checkEvery: Infinity });
+console.log(JSON.stringify({ out, old: asks.map((x) => old.answer(x)), live, before, shadow, passed, down, rough, steady, stopped, back, checks, seen: seen.length }));
 """)
-    got = json.loads(subprocess.run([NODE, "run.mjs"], cwd=tmp_path, check=True, capture_output=True, encoding="utf-8").stdout)
-    assert got["out"] == [answer(task, x)[0] for x in asks]
+    got = json.loads(subprocess.run([NODE, "run.mjs"], cwd=tmp_path, check=True, capture_output=True, encoding="utf-8").stdout.splitlines()[-1])
+    spec = importlib.util.spec_from_file_location("made", tmp_path / "ossify.py")
+    made = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(made)
+    assert got["out"] == got["old"] == [made.answer(x) for x in asks] == [answer(task, x)[0] for x in asks]
     assert got["out"][300] == "refund" and got["out"][301:304] == [None] * 3
     assert sum(x is not None for x in got["out"][:300]) > 200
-    assert got["live"] == got["down"] != "**Zzz.**" and got["before"] == 0
-    assert got["shadow"] == got["passed"] == "**Zzz.**" and got["checks"] == [False]
-    assert got["seen"] == 2 and got["stopped"] == "**Zzz.**"
-    assert got["strict"] <= sum(x is not None for x in got["out"])
-    assert demo_rows()[0]["input"] not in (tmp_path / "ossify.js").read_text()
+    assert got["live"] == got["down"] == got["steady"] == got["back"] != "**Zzz.**" and got["before"] == 0
+    assert got["shadow"] == got["passed"] == got["stopped"] == got["rough"] == "**Zzz.**" and got["checks"] == [False] and got["seen"] == 2
+    for kind in (".js", ".cjs", ".py", ".ts"):
+        assert rows[0]["input"] not in (tmp_path / f"ossify{kind}").read_text()
+
+
+def test_python_file_behaves_like_the_others(tmp_path):
+    import asyncio
+    import importlib.util
+    from export import export
+    write_csv(tmp_path / "t.csv", [{"input": r["input"], "output": r["output"]} for r in demo_rows()])
+    export(tmp_path / "t.csv", tmp_path / "ossify.py", 0.95, None, None, say=lambda text: None)
+    spec = importlib.util.spec_from_file_location("made2", tmp_path / "ossify.py")
+    made = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(made)
+    known, never, seen = "reset my password", float("inf"), []
+
+    def broken():
+        raise OSError("down")
+
+    async def later():
+        return "big"
+    assert made.sort(known, broken, check_every=never) == made.sort(known, broken, check_every=1) == "account"
+    assert made.sort(known, lambda: "Account.", shadow=True, on_check=seen.append) == "Account." and seen[0]["same"]
+    assert made.sort("zebra poem", lambda: "big", on_ai=lambda m, a: seen.append((m, a))) == "big" and seen[1] == ("zebra poem", "big")
+    assert asyncio.run(made.sort_async("zebra poem", later)) == "big" and asyncio.run(made.sort_async(known, later, check_every=never)) == "account"
+    with pytest.raises(OSError):
+        made.sort("zebra poem", broken)
+    for _ in range(12):
+        made.sort(known, lambda: "nope", check_every=1, on_check=lambda c: 1 / 0)
+    assert made.sort(known, lambda: "big", check_every=never) == "big"
+
+
+TOOL = {"type": "function", "function": {"name": "pick", "parameters": {"type": "object", "properties": {"label": {"type": "string"}}}}}
+SHOTS = [{"role": "user", "content": "my bill is wrong"}, {"role": "assistant", "content": "billing"}]
+WAYS = {
+    "chat": ("/v1/chat/completions", lambda s, x: chat(s, x)),
+    "chat stream": ("/v1/chat/completions", lambda s, x: {**chat(s, x), "stream": True}),
+    "azure": ("/openai/deployments/d/chat/completions?api-version=1", lambda s, x: chat(s, x)),
+    "chat tool": ("/v1/chat/completions", lambda s, x: {**chat(s, x), "tools": [TOOL], "tool_choice": {"type": "function", "function": {"name": "pick"}}}),
+    "chat tool stream": ("/v1/chat/completions", lambda s, x: {**chat(s, x), "tools": [TOOL], "tool_choice": "required", "stream": True}),
+    "examples": ("/v1/chat/completions", lambda s, x: {"messages": [{"role": "system", "content": s}, *SHOTS, {"role": "user", "content": x}]}),
+    "responses": ("/v1/responses", lambda s, x: {"instructions": s, "input": x}),
+    "responses stream": ("/v1/responses", lambda s, x: {"instructions": s, "input": x, "stream": True}),
+    "responses tool": ("/v1/responses", lambda s, x: {"instructions": s, "input": x, "tools": [{"type": "function", "name": "pick"}], "tool_choice": "required", "stream": True}),
+    "claude": ("/v1/messages", lambda s, x: {"system": s, "messages": [{"role": "user", "content": x}], "output_config": {"effort": "low"}}),
+    "claude stream": ("/v1/messages", lambda s, x: {"system": s, "messages": [{"role": "user", "content": x}], "stream": True}),
+    "claude tool": ("/v1/messages", lambda s, x: {"system": s, "messages": [{"role": "user", "content": x}], "tools": [{"name": "pick"}], "tool_choice": {"type": "tool", "name": "pick"}, "stream": True}),
+    "gemini": ("/v1beta/models/g:generateContent", lambda s, x: {"systemInstruction": {"parts": [{"text": s}]}, "contents": [{"parts": [{"text": x}]}]}),
+    "gemini stream": ("/v1beta/models/g:streamGenerateContent?alt=sse", lambda s, x: {"systemInstruction": {"parts": [{"text": s}]}, "contents": [{"role": "user", "parts": [{"text": x}]}]}),
+}
+
+
+class Real(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    lines = 0
+
+    def setup(self):
+        Real.lines += 1
+        super().setup()
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        import formats
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        form = formats.of(self.path.split("?")[0])
+        _, text, _, tool = formats.understand(form, body)
+        label = {r["input"]: r["output"] for r in demo_rows()}.get(text, "bug")
+        label = json.dumps({"label": label}) if tool else label
+        data = form.stream(label, "big", body, tool) if form.streams(self.path, body) else json.dumps(form.reply(label, "big", body, tool)).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+@pytest.mark.parametrize("way", WAYS)
+def test_every_way_of_calling_is_learned_then_answered(tmp_path, way):
+    import formats
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Real)
+    state = State({"target": 0.95, "tasks": []}, run(upstream), tmp_path / "log.jsonl", check_every=10 ** 9)
+    url = run(serve(state, 0))
+    path, body = WAYS[way]
+    rows = list({r["input"]: r for r in demo_rows()}.values())[:160]
+    Real.lines = 0
+    for r in rows:
+        assert post(url, path, body(SYSTEM, r["input"]))[1]["X-Ossify-Tier"] == "llm"
+    assert Real.lines < 10
+    state.use(build(tmp_path / "log.jsonl")[0])
+    form, here = formats.of(path.split("?")[0]), 0
+    for r in rows[:40]:
+        data, headers = post(url, path, body(SYSTEM, r["input"]))
+        text, _, done = formats.outcome(form, data, form.streams(path, body("", "")))
+        assert done and r["output"] in text
+        here += headers["X-Ossify-Tier"] != "llm"
+    assert here > 25
+    assert post(url, path, body("another job", rows[0]["input"]))[1]["X-Ossify-Tier"] == "llm"
+    upstream.shutdown()
+
+
+def test_long_chats_and_free_tools_are_left_alone(built, tmp_path, upstream):
+    state = State(built[0], upstream, tmp_path / "log.jsonl")
+    url = run(serve(state, 0))
+    for n in range(6):
+        turns = [{"role": "user", "content": f"hello {n}"}, {"role": "assistant", "content": "hi"}, {"role": "user", "content": "reset my password"}]
+        assert post(url, "/v1/chat/completions", {"messages": turns})[1]["X-Ossify-Tier"] == "llm"
+    assert post(url, "/v1/chat/completions", {**chat(SYSTEM, "reset my password"), "tools": [TOOL]})[1]["X-Ossify-Tier"] == "llm"
+    assert post(url, "/v1/chat/completions", {**chat(SYSTEM, "reset my password"), "tools": [TOOL], "tool_choice": "required"})[1]["X-Ossify-Tier"] == "llm"
+    assert not (tmp_path / "log.jsonl").exists() or len((tmp_path / "log.jsonl").read_text().splitlines()) == 1
+
+
+def test_a_dropped_kept_connection_is_retried(built, tmp_path):
+    class Rude(Fake):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            super().do_POST()
+            self.close_connection = True
+    Fake.reply, Fake.code = "upstream", 200
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Rude)
+    url = run(serve(State(built[0], run(upstream), tmp_path / "log.jsonl"), 0))
+    for _ in range(20):
+        assert ask(url, "zzz qqq") == ("upstream", "llm")
+    upstream.shutdown()
+
+
+def test_other_websites_cannot_read_the_numbers(built, tmp_path, upstream):
+    url = run(serve(State(built[0], upstream, tmp_path / "log.jsonl"), 0))
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(urllib.request.Request(url + "/", headers={"Host": "evil.example"}))
+    assert e.value.code == 403
+    assert urllib.request.urlopen(url + "/").status == 200
+
+
+@pytest.mark.skipif(os.name == "nt", reason="file permissions work differently on Windows")
+def test_customer_messages_are_saved_privately(built, tmp_path):
+    save(built[0], tmp_path / "new")
+    assert (tmp_path / "new" / "examples.jsonl").stat().st_mode & 0o077 == 0 and (tmp_path / "new").stat().st_mode & 0o077 == 0
+
+
+def test_words_in_every_script():
+    from core import norm
+    assert norm("Hello, WORLD! don’t") == "hello world don't"
+    assert norm("हिन्दी में") == "हिन्दी में"
+    assert norm("退款给我 now") == "退 款 给 我 now"
+    assert norm("abc退b") == "abc 退 b"
+    assert norm("คืนเงิน") == "คื น เ งิ น"
+    assert norm("Café") == norm("Cafe\u0301")
+
+
+def test_numbers_do_not_block_an_answer(built):
+    assert answer(built[0]["tasks"][0], "reset my password 48213 99")[0] == "account"
+    assert answer(built[0]["tasks"][0], "48213 99") == (None, "llm")
+
+
+def test_logs_from_other_tools(tmp_path):
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "hi"}]
+    kinds = [
+        {"input": messages, "output": {"role": "assistant", "content": "a"}},
+        {"input": {"messages": messages}, "output": "a"},
+        {"request": {"messages": messages}, "response": {"choices": [{"message": {"content": "a"}}]}},
+        {"request": json.dumps({"messages": messages}), "response": json.dumps({"choices": [{"message": {"content": "a"}}]})},
+        {"inputs": {"messages": messages}, "outputs": {"role": "assistant", "content": "a"}},
+        {"messages": [*messages, {"role": "assistant", "content": "a"}]},
+        {"request": {"system": "s", "messages": messages[1:]}, "response": {"type": "message", "content": [{"type": "thinking", "thinking": "x"}, {"type": "text", "text": "a"}]}},
+    ]
+    (tmp_path / "l.jsonl").write_text("".join(json.dumps(k) + "\n" for k in kinds))
+    assert read(tmp_path / "l.jsonl")[0] == [{"system": "s", "input": "hi", "output": "a"}] * len(kinds)
+    (tmp_path / "s.jsonl").write_text(json.dumps({"input": "hi", "output": {"category": "a"}}) + "\n")
+    assert read(tmp_path / "s.jsonl")[0][0]["output"] == '{"category": "a"}'
+    write_csv(tmp_path / "c.csv", [{"input": json.dumps(messages), "output": json.dumps({"role": "assistant", "content": "a"})}])
+    assert read(tmp_path / "c.csv")[0] == [{"system": "s", "input": "hi", "output": "a"}]
+    (tmp_path / "e.csv").write_text("sep=;\ninput;output\nhi, you;a\n")
+    assert read(tmp_path / "e.csv")[0][0]["input"] == "hi, you"
+
+
+def test_an_old_model_asks_for_a_new_scan(built, tmp_path):
+    save({**built[0], "format": 1}, tmp_path)
+    with pytest.raises(SystemExit, match="scan again"):
+        restore(tmp_path)
 
 
 def test_label_makes_examples_and_resumes(tmp_path, upstream):

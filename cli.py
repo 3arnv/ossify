@@ -82,7 +82,7 @@ def report(results, skipped, args):
         print("saved ossify_report.txt and ossify_report.html (numbers and category names only, none of your messages)")
     except OSError as e:
         print(f"could not save the report here: {e}", file=sys.stderr)
-    return {"share": share, "matched": right / answered if answered else None, "tested": sum(r["tested"] for r in results)}
+    return {"share": share, "saved": None if args.guess else saved, "matched": right / answered if answered else None, "tested": sum(r["tested"] for r in results)}
 
 
 def choose(model):
@@ -148,7 +148,7 @@ def options():
         p.add_argument("--output-col", help="the column holding the AI's answer")
     p = sub.add_parser("export", help="turn your examples into one code file for your app, no server needed")
     p.add_argument("source", nargs="?", help="your examples (default: the ones from your last scan)")
-    p.add_argument("--file", default="ossify.js", help="the file to write, ending in .js or .ts")
+    p.add_argument("--file", default="ossify.js", help="the file to write: .js, .mjs, .cjs, .ts or .py")
     p.add_argument("--target", type=share_of, default=0.95, help="how often it must match your AI, default 0.95")
     p.add_argument("--fixes", help="a file of corrected examples, these always win")
     p.add_argument("--input-col", help="the column holding the message, if it is not found by itself")
@@ -254,7 +254,8 @@ def learn(args):
     if (args.price_in is None) != (args.price_out is None):
         raise SystemExit("--price-in and --price-out go together")
     try:
-        Path(args.out).mkdir(parents=True, exist_ok=True)
+        if not Path(args.out).is_dir():
+            Path(args.out).mkdir(parents=True, mode=0o700)
         (Path(args.out) / "writable").touch()
         (Path(args.out) / "writable").unlink()
     except OSError as e:
@@ -307,12 +308,12 @@ def main():
             print(after)
             print(f"{len(before)} -> {len(after)} characters ({1 - len(after) / len(before) if before else 0:.0%} shorter)", file=sys.stderr)
         elif args.command == "export":
-            from export import export
+            from export import KINDS, export
             source = args.source or Path("out") / "examples.jsonl"
             if not args.source and not source.is_file():
                 raise SystemExit("name the file with your examples: python3 ossify.pyz export tickets.csv")
-            if Path(args.file).suffix not in (".js", ".mjs", ".ts"):
-                raise SystemExit("--file must end in .js, .mjs or .ts")
+            if Path(args.file).suffix not in KINDS:
+                raise SystemExit("--file must end in " + ", ".join(KINDS))
             export(source, args.file, args.target, args.fixes, {"input_col": args.input_col, "output_col": args.output_col})
         elif args.command == "label":
             from label import label

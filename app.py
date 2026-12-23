@@ -22,11 +22,11 @@ import neural
 from core import tasks_of, unfit
 from data import INPUTS, OUTPUTS, find, read, table, text_of
 from demo_data import rows as demo_rows
-from export import export
+from export import KINDS
 from pages import APP
 
 WORK = Path(os.environ.get("OSSIFY_WORK") or Path.home() / "Ossify")
-TABLES = (".csv", ".tsv", ".txt", ".xlsx")
+TABLES = (".csv", ".tsv", ".txt", ".xlsx", ".xlsm")
 
 
 class Job:
@@ -86,7 +86,7 @@ class Desk:
 
     def look(self, name):
         path, columns, given, wanted = WORK / name, [], None, None
-        text = None if path.suffix.lower() == ".xlsx" else text_of(path)
+        text = None if path.suffix.lower() in (".xlsx", ".xlsm") else text_of(path)
         if path.suffix.lower() in TABLES and not (text or "").lstrip()[:1] in ("{", "["):
             columns = [c.strip() for c in next(table(path, text), []) if c.strip()]
             given = find(columns, INPUTS)
@@ -149,12 +149,10 @@ def make_handler(desk, token, home):
             report = WORK / "ossify_report.html"
             if url.path == "/report" and self.allowed(urllib.parse.parse_qs(url.query).get("t", [""])[0]) and report.is_file():
                 return self.send(200, report.read_bytes(), "text/html; charset=utf-8")
-            if url.path == "/ossify.js" and self.allowed(urllib.parse.parse_qs(url.query).get("t", [""])[0]):
-                try:
-                    export(WORK / "out" / "examples.jsonl", WORK / "ossify.js", 0.95, None, None, say=lambda text: None)
-                    return self.send(200, (WORK / "ossify.js").read_bytes(), "text/javascript; charset=utf-8", "ossify.js")
-                except (SystemExit, OSError) as e:
-                    return self.send(400, json.dumps({"error": str(e)}).encode())
+            given = urllib.parse.parse_qs(url.query)
+            made = WORK / f"ossify{given.get('kind', [''])[0]}"
+            if url.path == "/file" and self.allowed(given.get("t", [""])[0]) and made.suffix in KINDS and made.is_file():
+                return self.send(200, made.read_bytes(), "text/plain; charset=utf-8", made.name)
             self.send(200 if url.path == "/favicon.ico" else 404, b"" if url.path == "/favicon.ico" else b'{"error":"not found"}')
 
         def do_POST(self):
@@ -197,12 +195,20 @@ def make_handler(desk, token, home):
                 for flag, key in (("--input-col", "input"), ("--output-col", "output")):
                     if body.get(key):
                         args.append(f"{flag}={body[key]}")
-                desk.scanned = True
+                calls, bill = float(body.get("calls") or 0), float(body.get("bill") or 0)
+                if calls >= 1 and bill > 0:
+                    args += ["--calls", str(int(calls)), "--cost", f"{bill / int(calls):.12f}"]
                 desk.job.start(args)
+                desk.scanned = True
+                return {}
+            if path == "/export":
+                if body.get("kind") not in KINDS:
+                    raise ValueError("pick a kind of file")
+                desk.job.start(["export", str(Path("out") / "examples.jsonl"), "--file", "ossify" + body["kind"]])
                 return {}
             if path == "/install":
-                desk.scanned = False
                 desk.job.start(["setup"])
+                desk.scanned = False
                 return {}
             if path == "/serve":
                 return {"port": desk.serve()}

@@ -14,8 +14,8 @@ from data import find, instructions, said, table, text_of, INPUTS
 def messages(path, column):
     if not path.is_file():
         raise SystemExit(f"cannot find the file {path}")
-    if path.suffix.lower() in (".csv", ".tsv", ".xlsx"):
-        rows = table(path, None if path.suffix.lower() == ".xlsx" else text_of(path))
+    if path.suffix.lower() in (".csv", ".tsv", ".xlsx", ".xlsm"):
+        rows = table(path, None if path.suffix.lower() in (".xlsx", ".xlsm") else text_of(path))
         keys = [k.strip() for k in next(rows, [])]
         name = find(keys, INPUTS, column)
         if not name:

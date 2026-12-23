@@ -1,17 +1,21 @@
 import functools
+import hashlib
 import importlib.util
+import json
 import math
 import os
 import random
-import shutil
+import re
 import sys
 import threading
 import time
 from logging import getLogger
 from pathlib import Path
 
-MODEL = os.environ.get("OSSIFY_MODEL", "BAAI/bge-small-en-v1.5")
+ENGLISH, OTHER = "BAAI/bge-small-en-v1.5", "intfloat/multilingual-e5-small"
+COMMON = set("the is to my i a an for how can you what and of in it on me do that was not with this have are please want need when why did be at from your".split())
 LOCK = threading.Lock()
+BLEND = 0.35
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
@@ -44,10 +48,31 @@ def load(source):
         raise SystemExit(f"could not get the base model {source}. The first run needs to reach huggingface.co ({str(e).splitlines()[0]})")
 
 
-def vectors(tokenizer, base, texts, length=128):
+def style_of(source):
+    from transformers.utils import cached_file
+    try:
+        found = cached_file(str(source), "1_Pooling/config.json", _raise_exceptions_for_missing_entries=False)
+        mean = bool(found) and not json.loads(Path(found).read_text(encoding="utf-8")).get("pooling_mode_cls_token", True)
+    except (OSError, ValueError):
+        mean = "e5" in str(source).lower()
+    return {"mean": mean, "start": "query: " if "e5" in str(source).lower() else ""}
+
+
+def pick(texts):
+    if os.environ.get("OSSIFY_MODEL"):
+        return os.environ["OSSIFY_MODEL"]
+    english = sum(bool(COMMON & set(re.findall(r"[a-z]+", x.lower()))) for x in texts)
+    return ENGLISH if english >= len(texts) / 2 else OTHER
+
+
+def vectors(tokenizer, base, texts, style, length=128):
     import torch
-    batch = tokenizer(texts, padding=True, truncation=True, max_length=length, return_tensors="pt")
-    return torch.nn.functional.normalize(base(**batch).last_hidden_state[:, 0], dim=1)
+    batch = tokenizer([style["start"] + x for x in texts], padding=True, truncation=True, max_length=length, return_tensors="pt")
+    hidden = base(**batch).last_hidden_state
+    if style["mean"]:
+        mask = batch["attention_mask"].unsqueeze(-1).to(hidden.dtype)
+        return torch.nn.functional.normalize((hidden * mask).sum(1) / mask.sum(1), dim=1)
+    return torch.nn.functional.normalize(hidden[:, 0], dim=1)
 
 
 @functools.lru_cache(maxsize=2)
@@ -55,11 +80,11 @@ def plain(source):
     return load(source)
 
 
-def embed(tokenizer, base, texts, length=128):
+def embed(tokenizer, base, texts, style, length=128):
     import torch
     order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
     with torch.no_grad():
-        found = torch.cat([vectors(tokenizer, base, [texts[k] for k in order[i:i + 64]], length) for i in range(0, len(texts), 64)])
+        found = torch.cat([vectors(tokenizer, base, [texts[k] for k in order[i:i + 64]], style, length) for i in range(0, len(texts), 64)])
     back = torch.empty(len(texts), dtype=torch.long)
     back[torch.tensor(order)] = torch.arange(len(texts))
     return found[back]
@@ -67,7 +92,7 @@ def embed(tokenizer, base, texts, length=128):
 
 def closeness(net, texts):
     tokenizer, base = plain(net["plain"])
-    return (embed(tokenizer, base, texts, net["length"]) @ net["seen"].T).max(dim=1).values
+    return (embed(tokenizer, base, texts, net["style"], net["length"]) @ net["seen"].T).max(dim=1).values
 
 
 def floor(net, texts):
@@ -91,12 +116,14 @@ def train(rows, labels):
     import torch
     torch.manual_seed(0)
     order = random.Random(0)
-    say(f"training the small model on {len(rows):,} examples (the very first run also downloads a 130 MB base model)")
-    tokenizer, base = load(MODEL)
+    source = pick([x for x, _ in rows])
+    say(f"training the small model on {len(rows):,} examples (the very first run also downloads a {'490' if source == OTHER else '130'} MB base model)")
+    tokenizer, base = load(source)
+    style = style_of(source)
     number = {y: i for i, y in enumerate(labels)}
     sizes = sorted(len(ids) for ids in tokenizer([x for x, _ in rows], truncation=True, max_length=256)["input_ids"])
     length = min(256, max(128, sizes[int(len(sizes) * 0.95)]))
-    inputs = embed(tokenizer, base, [x for x, _ in rows], length)
+    inputs = embed(tokenizer, base, [x for x, _ in rows], style, length)
     truth = torch.tensor([number[y] for _, y in rows])
     head = torch.nn.Linear(inputs.shape[1], len(labels))
     start = torch.optim.Adam(head.parameters(), lr=0.1, weight_decay=1e-5)
@@ -111,7 +138,7 @@ def train(rows, labels):
     for _ in range(rounds):
         base.train()
         for chunk in batches(rows, order):
-            loss = torch.nn.functional.cross_entropy(head(vectors(tokenizer, base, [x for x, _ in chunk], length)), torch.tensor([number[y] for _, y in chunk]))
+            loss = torch.nn.functional.cross_entropy(head(vectors(tokenizer, base, [x for x, _ in chunk], style, length)), torch.tensor([number[y] for _, y in chunk]))
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(base.parameters(), 1.0)
@@ -122,46 +149,40 @@ def train(rows, labels):
                 say(f"  {done / (rounds * each):.0%} trained, {left((told - began) / done * (rounds * each - done))}")
     say("  100% trained, now testing it")
     base.eval()
-    return {"tokenizer": tokenizer, "base": base, "head": head.eval(), "seen": inputs, "length": length, "plain": MODEL}
+    return {"tokenizer": tokenizer, "base": base, "head": head.eval(), "seen": inputs, "length": length, "style": style, "plain": source, "shared": "base-" + hashlib.sha256(source.encode()).hexdigest()[:8]}
 
 
-def familiar(net, cut, text):
-    with LOCK:
-        return float(closeness(net, [text])[0]) >= cut
-
-
-def guess(net, labels, text, cut=None):
+def guess(net, labels, text, cut, hint=None):
     import torch
-    with LOCK, torch.no_grad():
-        if cut is not None and float(closeness(net, [text])[0]) < cut:
+    with LOCK, torch.inference_mode():
+        if float(closeness(net, [text])[0]) < cut:
             return None, 0.0
-        odds = net["head"](vectors(net["tokenizer"], net["base"], [text], net["length"])).softmax(1)[0]
+        odds = net["head"](vectors(net["tokenizer"], net["base"], [text], net["style"], net["length"])).log_softmax(1)[0]
+        if hint:
+            odds = (1 - BLEND) * odds + BLEND * torch.tensor(hint).log_softmax(0)
+        odds = odds.softmax(0)
     best = int(odds.argmax())
     return labels[best], float(odds[best])
 
 
-def store(net, folder, shared):
+def store(net, folder, out):
     import torch
     net["tokenizer"].save_pretrained(folder)
     net["base"].save_pretrained(folder)
-    torch.save(net["head"].state_dict(), Path(folder) / "head.pt")
-    torch.save(net["seen"], Path(folder) / "seen.pt")
-    (Path(folder) / "length").write_text(str(net["length"]))
-    name = shared / "name"
-    if Path(net["plain"]) != shared and not (name.is_file() and name.read_text(encoding="utf-8") == net["plain"]):
-        shutil.rmtree(shared, ignore_errors=True)
+    torch.save(net["head"].state_dict(), folder / "head.pt")
+    torch.save(net["seen"], folder / "seen.pt")
+    (folder / "settings.json").write_text(json.dumps({"length": net["length"], "style": net["style"], "shared": net["shared"]}))
+    if not (out / net["shared"] / "done").is_file():
         tokenizer, base = plain(net["plain"])
-        tokenizer.save_pretrained(shared)
-        base.save_pretrained(shared)
-        name.write_text(net["plain"], encoding="utf-8")
+        tokenizer.save_pretrained(out / net["shared"])
+        base.save_pretrained(out / net["shared"])
+        (out / net["shared"] / "done").touch()
 
 
-def fetch(folder, shared):
+def fetch(folder, out):
     import torch
     tokenizer, base = load(folder)
-    state = torch.load(folder / "head.pt", weights_only=True)
+    state, settings = torch.load(folder / "head.pt", weights_only=True), json.loads((folder / "settings.json").read_text())
     head = torch.nn.Linear(state["weight"].shape[1], state["weight"].shape[0])
     head.load_state_dict(state)
-    size = folder / "length"
-    return {"tokenizer": tokenizer, "base": base, "head": head.eval(), "seen": torch.load(folder / "seen.pt", weights_only=True),
-            "length": int(size.read_text()) if size.is_file() else 128, "plain": str(shared) if (shared / "name").is_file() else MODEL}
+    return {"tokenizer": tokenizer, "base": base, "head": head.eval(), "seen": torch.load(folder / "seen.pt", weights_only=True), **settings, "plain": str(out / settings["shared"])}

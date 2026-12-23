@@ -4,7 +4,7 @@ import tempfile
 import zipapp
 from pathlib import Path
 
-NAMES = ("app.html", "app.py", "cli.py", "core.py", "dashboard.html", "data.py", "demo_data.py", "export.py", "formats.py", "install.py", "label.py", "neural.py", "pages.py", "proxy.py")
+NAMES = ("app.html", "app.py", "cli.py", "core.py", "dashboard.html", "data.py", "demo_data.py", "export.py", "formats.py", "inline.ts", "inline.txt", "install.py", "label.py", "neural.py", "pages.py", "proxy.py")
 root = Path(__file__).parent
 with tempfile.TemporaryDirectory() as tmp:
     for name in (*NAMES, "__main__.py"):

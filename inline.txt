@@ -1,0 +1,137 @@
+import array
+import base64
+import functools
+import json
+import math
+import random
+import re
+import sys
+import threading
+import unicodedata
+from collections import deque
+
+TASKS = json.loads(DATA)
+KNOWN = SHARE
+ALONE = RANGES
+LOCK = threading.Lock()
+
+
+COMMON
+
+
+def load(number):
+    if not 1 <= number <= len(TASKS):
+        raise ValueError(f"there is no task {number} in this file, it has {len(TASKS)}")
+    task = TASKS[number - 1]
+    if "rows" not in task:
+        with LOCK:
+            task["table"] = array.array("b", base64.b64decode(task["weights"]))
+            task["phrases"], task["recent"], task["paused"] = dict(map(tuple, task["rules"])), deque(maxlen=100), False
+            task["rows"] = {name: i for i, name in enumerate(task["names"].split("\n"))}
+    return task
+
+
+def answer(message, task=1, coverage=KNOWN):
+    """Returns the answer, or None when the big AI should decide."""
+    task, text = load(task), norm(message)
+    fixed = task["fixed"].get(scrambled(text))
+    if fixed is not None:
+        return fixed
+    text = strip(task["affix"], text)
+    if not text:
+        return None
+    rows, wide = task["rows"], len(task["labels"])
+    spoken = [w for w in text.split() if not re.search("[0-9]", w)]
+    if not spoken or sum(w in rows for w in spoken) / len(spoken) < coverage:
+        return None
+    found, scores = features(text), [0] * wide
+    for part in found:
+        row = rows.get(part)
+        if row is not None:
+            for i, w in enumerate(task["table"][row * wide:row * wide + wide]):
+                scores[i] += w
+    scale, top = task["size"] / math.sqrt(len(found)), max(scores)
+    if top * scale < task["low"]:
+        return None
+    label = task["labels"][scores.index(top)]
+    if {task["phrases"][g] for g in grams(text) if g in task["phrases"]} == {label}:
+        return label
+    if task["cut"] is None:
+        return None
+    return label if 1 / sum(math.exp((s - top) * scale) for s in scores) >= task["cut"] else None
+
+
+def judge(task, same):
+    with LOCK:
+        recent, target = task["recent"], task["target"]
+        recent.append(same)
+        if task["paused"]:
+            last = list(recent)[-50:]
+            if len(last) == 50 and sum(last) / 50 >= target:
+                task["paused"] = False
+                recent.clear()
+                print("ossify: a task matches your AI again, so it is answering again", file=sys.stderr)
+        elif failing(recent, target):
+            task["paused"] = True
+            recent.clear()
+            print("ossify: a task stopped matching your AI, so your AI answers it until they match again", file=sys.stderr)
+
+
+def show(check):
+    print(f"ossify {'match' if check['same'] else 'MISMATCH'}: {check['ossify']} / {check['ai']}", file=sys.stderr)
+
+
+def quietly(run, *args):
+    try:
+        run(*args)
+    except Exception as e:
+        print(f"ossify: your on_check or on_ai function failed: {e}", file=sys.stderr)
+
+
+def before(message, task, shadow, check_every, coverage, guard):
+    mine, watching = None, shadow
+    try:
+        mine = answer(message, task, coverage)
+        watching = shadow or (guard and load(task)["paused"])
+    except Exception as e:
+        print(f"ossify failed, using the big AI: {e}", file=sys.stderr)
+    return mine, watching, mine is not None and not watching and random.random() * check_every >= 1
+
+
+def after(message, mine, ai, task, guard, on_check, on_ai):
+    if on_ai:
+        quietly(on_ai, message, ai)
+    if mine is not None and isinstance(ai, str):
+        same = canon(ai) == canon(mine)
+        if guard:
+            judge(load(task), same)
+        quietly(on_check, {"same": same, "ossify": mine, "ai": ai, "message": message, "task": task})
+    return ai
+
+
+def sort(message, ask_ai, task=1, shadow=False, check_every=20, coverage=KNOWN, guard=True, on_check=show, on_ai=None):
+    """Answers here when sure, otherwise calls your AI. In shadow mode your AI always answers."""
+    mine, watching, done = before(message, task, shadow, check_every, coverage, guard)
+    if done:
+        return mine
+    try:
+        ai = ask_ai()
+    except Exception:
+        if mine is None or watching:
+            raise
+        return mine
+    return after(message, mine, ai, task, guard, on_check, on_ai)
+
+
+async def sort_async(message, ask_ai, task=1, shadow=False, check_every=20, coverage=KNOWN, guard=True, on_check=show, on_ai=None):
+    """The same as sort, for apps that use async."""
+    mine, watching, done = before(message, task, shadow, check_every, coverage, guard)
+    if done:
+        return mine
+    try:
+        ai = await ask_ai()
+    except Exception:
+        if mine is None or watching:
+            raise
+        return mine
+    return after(message, mine, ai, task, guard, on_check, on_ai)
