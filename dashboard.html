@@ -1,7 +1,8 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ossify dashboard</title><style>:root{color-scheme:dark;--bg:#070b11;--panel:#0e141e;--panel2:#151d2a;--line:rgba(247,240,228,.11);--text:#f7f0e4;--mut:#c1cbd9;--dim:#94a0b3;--peach:#fab387;--violet:#a08cff;--red:#ff7a85}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:400 15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:1080px;margin:0 auto;padding:22px 20px 60px}header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:26px}
-header svg{width:28px;height:28px}header b{font-size:21px;letter-spacing:-.03em;font-weight:600}.sp{flex:1}
+header svg{width:28px;height:28px}@media(max-width:480px){header{gap:8px}header .chip{font-size:12px;padding-left:10px;padding-right:10px}}
+header b{font-size:21px;letter-spacing:-.03em;font-weight:600}.sp{flex:1}
 .chip{display:inline-block;padding:3px 11px;border-radius:99px;font-size:13px;border:1px solid var(--line);color:var(--mut);white-space:nowrap}
 .chip.on{color:#0b1220;background:var(--peach);border-color:transparent}.chip.sh{color:#0b1220;background:var(--violet);border-color:transparent}.chip.off{color:var(--red);border-color:var(--red)}
 h1{font-size:clamp(26px,4.4vw,38px);line-height:1.12;letter-spacing:-.03em;margin:0 0 8px;font-weight:600}h2{font-size:17px;margin:0 0 12px;font-weight:600}p{margin:0 0 12px;color:var(--mut)}
@@ -43,6 +44,6 @@ $('key').replaceChildren(...Object.keys(names).map(x=>{const s=document.createEl
 const ds=Object.entries(r.days),val=d=>sh?d.local+d.llm:d.saved,top=Math.max(...ds.map(d=>val(d[1])),1e-12);$('dh').textContent=sh?'Calls per day':'Saved per day';
 $('bars').replaceChildren(...ds.map(([d,v])=>{const b=document.createElement('div');b.style.height=100*val(v)/top+'%';b.title=d+': '+(sh?val(v).toLocaleString()+' calls':money(val(v)));return b}));$('e1').textContent=ds.length?ds[0][0]:'';$('e2').textContent=ds.length>1?ds[ds.length-1][0]:'';
 $('h1').textContent=sh?'Could answer':'Answered here';$('h2').textContent=sh?'Would save':'Saved';
-$('tasks').replaceChildren(...(r.by_task.length?r.by_task.map(t=>row([[t.task,'t'],[states[t.status]||t.status,t.status==='on'?'chip on':t.status==='switched off'?'chip off':'chip'],[(t.local+t.big_ai).toLocaleString(),'n'],[pc((sh?t.would_answer:t.local)/Math.max(1,t.local+t.big_ai)),'n'],[t.checked?pc(t.agreed/t.checked):'-','n'],[money(sh?t.would_save:t.saved),'n']])):[row([['Nothing yet','']])]));
+$('tasks').replaceChildren(...(r.by_task.length?r.by_task.map(t=>row([[t.task,'t'],[(sh&&t.status==='on'?'Would answer':states[t.status])||t.status,t.status==='on'?'chip on':t.status==='switched off'?'chip off':'chip'],[(t.local+t.big_ai).toLocaleString(),'n'],[pc((sh?t.would_answer:t.local)/Math.max(1,t.local+t.big_ai)),'n'],[t.checked?pc(t.agreed/t.checked):'-','n'],[money(sh?t.would_save:t.saved),'n']])):[row([['Nothing yet','']])]));
 $('calls').replaceChildren(...(r.events.length?r.events.map(e=>row([[new Date(e.at*1000).toLocaleTimeString(),''],[names[e.tier],''],[e.label||'','t'],[e.ms.toLocaleString()+' ms','n']])):[row([['Nothing yet','']])]))}
 tick();setInterval(tick,2000)</script></html>
