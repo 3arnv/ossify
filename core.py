@@ -13,7 +13,7 @@ from pathlib import Path
 import neural
 from data import read
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 NO_SYSTEM = "(no system prompt)"
 
 
