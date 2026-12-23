@@ -148,7 +148,3 @@ python3 cli.py demo.jsonl
 python3 -m pytest tests
 python3 pack.py
 ```
-
-## License
-
-Free for now, including on real systems. You can download, run and change Ossify. You cannot sell it, run it as a service for other people, build a competing product from its code, or remove the license. Paid terms, such as a share of what you save, may start for new versions later. Read `LICENSE` for the exact terms.
