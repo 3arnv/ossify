@@ -82,7 +82,7 @@ function load(task: any) {
 }
 
 /** Returns the answer, or null when the big AI should decide. */
-export function answer(message: string, number = 1): string | null {
+export function answer(message: string, number = 1, coverage = 0.8): string | null {
   const task = load(tasks[number - 1]);
   let list = words(message);
   const fixed = task.fixed[scrambled(list.join(" "))];
@@ -94,7 +94,7 @@ export function answer(message: string, number = 1): string | null {
     if (!inside) return null;
     list = list.slice(start.length, list.length - end.length);
   }
-  if (!list.length || list.filter((w) => task.rows.has(w)).length / list.length < 0.8) return null;
+  if (!list.length || list.filter((w) => task.rows.has(w)).length / list.length < coverage) return null;
   const found = pairs(list);
   const ruled = new Set<string>(found.filter((p) => task.phrases.has(p)).map((p) => task.phrases.get(p)));
   if (ruled.size === 1) return [...ruled][0];
@@ -116,32 +116,61 @@ export function answer(message: string, number = 1): string | null {
 
 const plain = (text: string) => text.trim().replace(/^[*`"'\s]+|[*`"'\s.!]+$/g, "").toLowerCase();
 
+const recent: any[] = [];
+let paused = false;
+
 export interface Options {
   task?: number;
   shadow?: boolean;
   checkEvery?: number;
+  coverage?: number;
+  guard?: boolean;
   onCheck?: (check: { same: boolean; ossify: string; ai: string }) => void;
+  onAI?: (message: string, ai: string) => void;
 }
 
 /** Answers here when sure, otherwise calls your AI. In shadow mode your AI always answers. */
 export async function sort(message: string, askAI: () => Promise<string>, options: Options = {}): Promise<string> {
-  const { task = 1, shadow = false, checkEvery = 20, onCheck = (c) => console.log(`ossify ${c.same ? "match" : "MISMATCH"}: ${c.ossify} / ${c.ai}`) } = options;
+  const { task = 1, shadow = false, checkEvery = 20, coverage = 0.8, guard = true, onCheck = (c) => console.log(`ossify ${c.same ? "match" : "MISMATCH"}: ${c.ossify} / ${c.ai}`), onAI = () => {} } = options;
   let mine: string | null = null;
   try {
-    mine = answer(message, task);
+    mine = answer(message, task, coverage);
   } catch (e) {
     console.error("ossify failed, using the big AI", e);
   }
-  if (mine === null) return askAI();
-  if (!shadow && Math.random() * checkEvery >= 1) return mine;
+  const ask = async () => {
+    const ai = await askAI();
+    try {
+      onAI(message, ai);
+    } catch (e) {
+      console.error("ossify onAI failed", e);
+    }
+    return ai;
+  };
+  if (mine === null) return ask();
+  const watching = shadow || (guard && paused);
+  if (!watching && Math.random() * checkEvery >= 1) return mine;
   let ai: string;
   try {
-    ai = await askAI();
+    ai = await ask();
   } catch (e) {
-    if (shadow) throw e;
+    if (watching) throw e;
     return mine;
   }
-  onCheck({ same: plain(ai) === plain(mine), ossify: mine, ai });
+  const same = plain(ai) === plain(mine);
+  if (guard) {
+    recent.push(same);
+    if (recent.length > 10) recent.shift();
+    const wrong = recent.filter((x) => !x).length;
+    if (!paused && recent.length >= 5 && wrong >= 3) {
+      paused = true;
+      console.warn("ossify paused: too many answers differed from your AI. Your AI answers everything until it matches again.");
+    } else if (paused && recent.length >= 10 && wrong <= 1) {
+      paused = false;
+      console.warn("ossify resumed: it matches your AI again.");
+    }
+  }
+  onCheck({ same, ossify: mine, ai });
   return ai;
 }
 '''

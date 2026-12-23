@@ -649,7 +649,14 @@ const before = calls;
 const shadow = await sort(known, ai, { shadow: true, onCheck });
 const passed = await sort("totally unknown zebra words", ai);
 const down = await sort(known, async () => { throw new Error("x"); }, { checkEvery: 1 });
-console.log(JSON.stringify({ out, live, before, shadow, passed, down, checks }));
+const seen = [];
+await sort(known, ai, { shadow: true, onCheck: () => {}, onAI: (m, a) => seen.push([m, a]) });
+await sort("totally unknown zebra words", ai, { onAI: (m, a) => seen.push([m, a]) });
+const strict = out.filter((x, i) => answer(asks[i], 1, 0.999) !== null).length;
+const liar = async () => "nope";
+for (let i = 0; i < 6; i++) await sort(known, liar, { checkEvery: 1, onCheck: () => {} });
+const stopped = await sort(known, ai, { checkEvery: Infinity, onCheck: () => {} });
+console.log(JSON.stringify({ out, live, before, shadow, passed, down, checks, seen: seen.length, strict, stopped }));
 """)
     got = json.loads(subprocess.run([NODE, "run.mjs"], cwd=tmp_path, check=True, capture_output=True, encoding="utf-8").stdout)
     assert got["out"] == [answer(task, x)[0] for x in asks]
@@ -657,6 +664,8 @@ console.log(JSON.stringify({ out, live, before, shadow, passed, down, checks }))
     assert sum(x is not None for x in got["out"][:300]) > 200
     assert got["live"] == got["down"] != "**Zzz.**" and got["before"] == 0
     assert got["shadow"] == got["passed"] == "**Zzz.**" and got["checks"] == [False]
+    assert got["seen"] == 2 and got["stopped"] == "**Zzz.**"
+    assert got["strict"] <= sum(x is not None for x in got["out"])
     assert demo_rows()[0]["input"] not in (tmp_path / "ossify.js").read_text()
 
 
