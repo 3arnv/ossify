@@ -105,7 +105,7 @@ It uses the simpler small model, so it answers fewer calls than the full version
 | Voice commands, 4 answers | 1,000 | 66% | 99% |
 | Voice commands, 4 answers | 300 | 46% | 99% |
 
-It is easier to fool than the full version. In our tests up to 4% of messages that had nothing to do with the task still got an answer, and 12% of trick questions written to sound close to the task did. If your categories include a catch-all such as `general`, off-topic messages often land there. If its answers start to differ from your AI, that task switches itself off and comes back once they match again. Save your AI's answers with `onAI` and export again to teach it more. The file holds single words and short phrases from your examples, but no whole messages.
+It is easier to fool than the full version. In our tests up to 4% of messages that had nothing to do with the task still got an answer, and 12% of trick questions written to sound close to the task did. If your categories include a catch-all such as `general`, off-topic messages often land there: with two of those, 14% got an answer. If its answers start to differ from your AI, that task switches itself off and comes back once they match again. Save your AI's answers with `onAI` and export again to teach it more. The file holds single words and short phrases from your examples, but no whole messages.
 
 ## No saved examples?
 
@@ -139,7 +139,7 @@ Run `python3 ossify.pyz serve`, point your app at it, and calls are saved to `lo
 
 ## Your data
 
-`scan`, `build` and `prepare` run entirely on your computer. `serve` sends only the calls it does not answer to your own AI provider, with your own key, and saves them to `logs.jsonl`, which contains customer text. `--no-log` turns that off. Ossify never sends anything to us.
+`scan`, `build` and `prepare` run entirely on your computer. `serve` sends the calls it does not answer, and the 1 in 20 it double-checks, to your own AI provider, with your own key, and saves them to `logs.jsonl`, which contains customer text. `--no-log` turns that off. Ossify never sends anything to us.
 
 ## Limits
 
