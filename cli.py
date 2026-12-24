@@ -91,7 +91,7 @@ def choose(model):
     if kind == "neural" and not neural.available():
         raise SystemExit("this copy of Ossify has no small model engine. Get the full one from https://tryossify.com/docs.html#install")
     if kind == "simple" and model == "auto":
-        print("using the simple small model, which answers fewer calls", file=sys.stderr)
+        print("WARNING: the small model could not start on this computer, so a simpler one is used that answers fewer calls. Please email hello@tryossify.com" if install.frozen() else "using the simple small model, which answers fewer calls", file=sys.stderr)
     return kind
 
 
@@ -138,8 +138,8 @@ def options():
     p.add_argument("--agree", action="store_true", help="accept the license without opening the app, for servers and scripts")
     sub.add_parser("demo", help="write a file of made-up tickets to try it with")
     for name in ("scan", "build"):
-        p = sub.add_parser(name, help="learn from your past calls and report what could be saved")
-        p.add_argument("logs")
+        p = sub.add_parser(name, help="learn from your past calls and report what could be saved" if name == "scan" else "the same as scan")
+        p.add_argument("logs", metavar="FILE", help="your past messages and answers: CSV, Excel or JSON")
         p.add_argument("--target", type=share_of, default=0.95, help="how often it must match your AI, default 0.95")
         p.add_argument("--calls", type=whole(1), help="your AI calls a month, for the savings estimate")
         p.add_argument("--cost", type=money, help="price of one AI call in dollars")
@@ -167,14 +167,14 @@ def options():
     p.add_argument("--upstream", type=address, help="your AI provider's address, if it is not OpenAI or Claude")
     sub.add_parser("shrink", help="shorten a prompt").add_argument("prompt")
     p = sub.add_parser("prepare", help="turn your logs or export into a CSV ossify can learn from")
-    p.add_argument("source")
+    p.add_argument("source", help="the file to check and convert, it is never changed")
     p.add_argument("--out", default="tickets.csv")
     p.add_argument("--input-col", help="the column or field holding the message")
     p.add_argument("--output-col", help="the column or field holding the AI's answer")
     p.add_argument("--system", help="the instructions your app sends with these calls, as text or a file")
     p = sub.add_parser("serve", help="sit between your app and your AI provider")
     p.add_argument("--shadow", action="store_true", help="never answer, only report what would have been saved")
-    p.add_argument("--port", type=whole(1), default=8787)
+    p.add_argument("--port", type=whole(1), default=8787, help="the port to listen on, default 8787")
     p.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 so apps on other machines can reach it")
     p.add_argument("--key", default=os.environ.get("OSSIFY_KEY"), help="a password callers must send in the X-Ossify-Key header (or set OSSIFY_KEY)")
     p.add_argument("--upstream", type=address, help="your AI provider's address (default: OpenAI, Anthropic for Claude calls, Google for Gemini calls)")
