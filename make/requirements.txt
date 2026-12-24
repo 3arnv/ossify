@@ -1,0 +1,14 @@
+cython==3.3.2
+setuptools==78.1.0
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+pytest==9.2.0
+openpyxl==3.1.5
+torch==2.16.0
+transformers==5.27.1
+tokenizers==0.23.3
+safetensors==0.8.0
+numpy==2.5.5
+huggingface-hub==2.8.0
+kernels==0.19.3
+certifi==2026.11.20

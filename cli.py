@@ -1,17 +1,17 @@
 import argparse
 import html
-import importlib.util
 import json
 import os
 import signal
 import socket
-import subprocess
 import sys
 import threading
 import urllib.parse
 from pathlib import Path
 
-COMMANDS = ("scan", "build", "serve", "shrink", "prepare", "setup", "app", "demo", "export", "label")
+import install
+
+COMMANDS = ("scan", "build", "serve", "shrink", "prepare", "setup", "app", "demo", "export", "label", "license")
 CHECK = 20
 
 
@@ -89,9 +89,9 @@ def choose(model):
     import neural
     kind = model if model != "auto" else "neural" if neural.available() else "simple"
     if kind == "neural" and not neural.available():
-        raise SystemExit("the better model is not installed. Run: python3 ossify.pyz setup")
+        raise SystemExit("this copy of Ossify has no small model engine. Get the full one from https://tryossify.com/docs.html#install")
     if kind == "simple" and model == "auto":
-        print("using the simple small model. For the much better one run: python3 ossify.pyz setup", file=sys.stderr)
+        print("using the simple small model, which answers fewer calls", file=sys.stderr)
     return kind
 
 
@@ -131,7 +131,11 @@ def options():
     parser.add_argument("--version", action="version", version=f"ossify {VERSION}")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("app", help="open Ossify in your browser")
-    sub.add_parser("setup", help="install the better small model (once)")
+    p = sub.add_parser("setup", help="download the base model now, so training later needs no internet")
+    p.add_argument("--all", action="store_true", help="also get the one for other languages")
+    p = sub.add_parser("license", help="show the license")
+    p.add_argument("--third-party", action="store_true", help="show the licenses of the parts made by others")
+    p.add_argument("--agree", action="store_true", help="accept the license without opening the app, for servers and scripts")
     sub.add_parser("demo", help="write a file of made-up tickets to try it with")
     for name in ("scan", "build"):
         p = sub.add_parser(name, help="learn from your past calls and report what could be saved")
@@ -215,7 +219,7 @@ def run(args):
         try:
             bundle = restore(args.out)
         except (ImportError, SystemExit, Exception) as e:
-            why = "it needs the better model installed here, run: python3 ossify.pyz setup" if isinstance(e, ImportError) else e
+            why = "it needs the small model engine, which this copy of Ossify does not have" if isinstance(e, ImportError) else e
             print(f"WARNING: your trained model could not be loaded, so every call goes to the big AI. {why}", file=sys.stderr)
     log = None if args.no_log else args.log
     learn = {"every": args.learn, "data": args.data, "out": args.out, "kind": choose(args.model), "fixes": args.fixes} if args.learn else None
@@ -233,7 +237,7 @@ def run(args):
     elif where != "127.0.0.1":
         print("open to other machines with no key: keep this port inside your private network, or set one with --key", file=sys.stderr)
     if not bundle["tasks"]:
-        print("no model yet: every call goes to the big AI" + (f" and is saved to {log}. After a few hundred calls run: python3 ossify.pyz {log}" if log else ""))
+        print("no model yet: every call goes to the big AI" + (f" and is saved to {log}. After a few hundred calls run: ossify {log}" if log else ""))
     if args.shadow:
         print("shadow mode: the big AI answers everything, open the live numbers to see what would have been saved")
     print("press Ctrl+C to stop", flush=True)
@@ -267,39 +271,41 @@ def learn(args):
     summary = report(results, skipped, args)
     swap(Path(args.out) / "summary.json", json.dumps(summary))
     print(f"saved the trained model in {args.out}/ (it holds your examples, so keep it private)")
-    print("next, try it with no risk: python3 ossify.pyz serve --shadow" + (f" --out {args.out}" if args.out != "out" else ""))
-    print("or get one code file for your app, no server needed: python3 ossify.pyz export" + (f" {args.out}/examples.jsonl" if args.out != "out" else ""))
+    print("next, try it with no risk: ossify serve --shadow" + (f" --out {args.out}" if args.out != "out" else ""))
+    print("or get one code file for your app, no server needed: ossify export" + (f" {args.out}/examples.jsonl" if args.out != "out" else ""))
 
 
 def main():
-    if sys.version_info < (3, 9):
-        raise SystemExit(f"Ossify needs Python 3.9 or newer. This is {sys.version_info[0]}.{sys.version_info[1]}. Get it from python.org")
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
+    install.trust()
     argv = sys.argv[1:] or ["app"]
     if argv[0] not in COMMANDS and argv[0] not in ("-h", "--help", "--version"):
         argv = ["scan", *argv]
     args = options().parse_args(argv)
     try:
-        import install
-        needs = {"scan": "torch", "build": "torch", "serve": "torch", "export": "numpy" if getattr(args, "quick", False) else "torch"}.get(args.command)
-        if needs and not os.environ.get("OSSIFY_CHILD") and install.ready() and not importlib.util.find_spec(needs):
-            command = [str(install.PYTHON), os.path.abspath(sys.argv[0]), *argv]
-            env = {**os.environ, "OSSIFY_CHILD": "1"}
-            if os.name != "nt":
-                sys.stdout.flush()
-                os.execve(command[0], command, env)
-            raise SystemExit(subprocess.call(command, env=env))
+        if args.command == "license":
+            from pages import page as text
+            if args.agree:
+                install.agree()
+                return print(f"accepted license {install.LICENSE}. Read it any time with: ossify license")
+            return print(text("THIRD_PARTY.txt" if args.third_party else "LICENSE.txt").decode())
+        if args.command != "app" and not install.agreed():
+            print(f"by using Ossify you agree to its license: {install.LICENSE_URL}  (or run: ossify license)", file=sys.stderr)
+            try:
+                install.agree()
+            except OSError:
+                pass
         if args.command == "app":
             import app
             app.main()
         elif args.command == "setup":
-            install.install()
+            install.install(args.all)
         elif args.command == "demo":
             from demo_data import rows
             Path("demo.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows()), encoding="utf-8")
-            print("wrote 1,500 made-up tickets to demo.jsonl\nnext: python3 ossify.pyz demo.jsonl")
+            print("wrote 1,500 made-up tickets to demo.jsonl\nnext: ossify demo.jsonl")
         elif args.command == "shrink":
             from core import shrink
             from data import text_of
@@ -313,13 +319,13 @@ def main():
             from export import KINDS, export
             source = args.source or Path("out") / "examples.jsonl"
             if not args.source and not source.is_file():
-                raise SystemExit("name the file with your examples: python3 ossify.pyz export tickets.csv")
+                raise SystemExit("name the file with your examples: ossify export tickets.csv")
             if Path(args.file).suffix not in KINDS:
                 raise SystemExit("--file must end in " + ", ".join(KINDS))
             import neural
             kind = "taught" if not args.quick and neural.available() else "simple"
             if kind == "simple" and not args.quick:
-                print("making the simple version. For one that answers more calls run this once, then export again: python3 ossify.pyz setup", file=sys.stderr)
+                print("making the simple version, which answers fewer calls", file=sys.stderr)
             export(source, args.file, args.target, args.fixes, {"input_col": args.input_col, "output_col": args.output_col}, kind=kind, folder=Path(source).parent)
         elif args.command == "label":
             from label import label
@@ -334,6 +340,17 @@ def main():
     except KeyboardInterrupt:
         print("\nstopped", file=sys.stderr)
         raise SystemExit(130)
+    except Exception as e:
+        if not install.frozen():
+            raise
+        import traceback
+        where = install.HOME / "error.txt"
+        try:
+            where.write_text(f"ossify {options().format_usage()}{sys.platform}\n{traceback.format_exc()}", encoding="utf-8")
+            told = f" and attach {where}"
+        except OSError:
+            told = ""
+        raise SystemExit(f"Ossify hit a problem it did not expect: {type(e).__name__}: {e}\nPlease email hello@tryossify.com{told}")
 
 
 if __name__ == "__main__":

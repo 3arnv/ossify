@@ -16,7 +16,7 @@ import neural
 import meaning
 from data import read
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 NO_SYSTEM = "(no system prompt)"
 LEVELS, KNOWN, INSTANT, FORMAT, SMALL, PLENTY = 127, 0.8, 0.9, 2, 5000, 15000
 

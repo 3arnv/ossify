@@ -1,0 +1,75 @@
+@functools.lru_cache(maxsize=20000)
+def sort_of(char):
+    if char in "_'":
+        return "letter"
+    kind = unicodedata.category(char)[0]
+    if kind == "M":
+        return "mark"
+    if kind not in "LN":
+        return "gap"
+    return "alone" if any(a <= ord(char) <= b for a, b in ALONE) else "letter"
+
+
+def norm(text):
+    text = unicodedata.normalize("NFKC", text).replace("\u2019", "'").lower()
+    if text.isascii():
+        return " ".join(re.findall(r"[\w']+", text))
+    parts, before = [], "gap"
+    for char in text:
+        kind = sort_of(char)
+        if kind == "mark":
+            parts.append(char)
+            continue
+        parts.append(" " if kind == "gap" else " " + char if "alone" in (kind, before) else char)
+        before = kind
+    return " ".join("".join(parts).split())
+
+
+def canon(label):
+    label = label.strip()
+    if label[:1] in "{[":
+        try:
+            return json.dumps(json.loads(label), sort_keys=True)
+        except ValueError:
+            pass
+    plain = re.sub(r"[.!]+$", "", label.strip("*`\"' \n")).strip("*`\"' \n")
+    return " ".join((plain or label).casefold().split())
+
+
+def grams(text):
+    words = norm(text).split()
+    return words + [f"{a} {b}" for a, b in zip(words, words[1:])]
+
+
+def features(text):
+    marked = (f"<{word}>" for word in norm(text).split())
+    return list(dict.fromkeys(grams(text) + [f"#{m[i:i + 4]}" for m in marked for i in range(len(m) - 3)]))
+
+
+def strip(affix, text):
+    if not affix:
+        return text
+    start, end = affix
+    words = text.split()
+    if len(words) <= len(start) + len(end) or words[:len(start)] != start or (end and words[-len(end):] != end):
+        return None
+    return " ".join(words[len(start):len(words) - len(end)])
+
+
+def failing(checks, target):
+    n, wrong = len(checks), len(checks) - sum(checks)
+    if n < 5 or wrong < 3:
+        return False
+    miss = 1 - target
+    luck = 1 - sum(math.comb(n, k) * miss ** k * target ** (n - k) for k in range(wrong))
+    return luck < 0.001
+
+
+def scrambled(text):
+    a, b = 0xDEADBEEF, 0x41C6CE57
+    for unit in memoryview(text.encode("utf-16-le", "surrogatepass")).cast("H"):
+        a = ((a ^ unit) * 2654435761) & 0xFFFFFFFF
+        b = ((b ^ unit) * 1597334677) & 0xFFFFFFFF
+    a = (((a ^ (a >> 16)) * 2246822507) ^ ((b ^ (b >> 13)) * 3266489909)) & 0xFFFFFFFF
+    b = (((b ^ (b >> 16)) * 2246822507) ^ ((a ^ (a >> 13)) * 3266489909)) & 0xFFFFFFFF
+    return f"{b:08x}{a:08x}"

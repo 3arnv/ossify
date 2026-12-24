@@ -1,8 +1,8 @@
-import os
+from pathlib import Path
 
 
 def raw(name):
-    return __loader__.get_data(os.path.join(os.path.dirname(__file__), name))
+    return (Path(__file__).parent / name).read_bytes()
 
 
 def page(name):

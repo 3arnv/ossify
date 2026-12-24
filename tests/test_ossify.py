@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("OSSIFY_ROOT") or HERE)
+CLI = [os.environ["OSSIFY_BIN"]] if os.environ.get("OSSIFY_BIN") else [sys.executable, "-u", str(HERE / "cli.py")]
 NEURAL = bool(os.environ.get("OSSIFY_MODEL"))
 if not NEURAL:
     os.environ["OSSIFY_SIMPLE"] = "1"
@@ -64,7 +66,7 @@ def run(server):
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
     path = tmp_path_factory.mktemp("d") / "logs.jsonl"
-    path.write_text(subprocess.check_output([sys.executable, ROOT / "demo_data.py"], text=True))
+    path.write_text(subprocess.check_output([sys.executable, HERE / "demo_data.py"], text=True))
     return build(path)
 
 
@@ -110,7 +112,7 @@ def test_proxy_routes_and_falls_back(built, tmp_path):
 
 
 def test_csv_gives_same_result_as_jsonl(built, tmp_path):
-    lines = subprocess.check_output([sys.executable, ROOT / "demo_data.py"], text=True).splitlines()
+    lines = subprocess.check_output([sys.executable, HERE / "demo_data.py"], text=True).splitlines()
     path = tmp_path / "tickets.csv"
     with path.open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
@@ -120,8 +122,8 @@ def test_csv_gives_same_result_as_jsonl(built, tmp_path):
 
 
 def test_report_holds_no_messages(tmp_path):
-    (tmp_path / "logs.jsonl").write_text(subprocess.check_output([sys.executable, ROOT / "demo_data.py"], text=True))
-    subprocess.run([sys.executable, ROOT / "cli.py", "logs.jsonl"], cwd=tmp_path, check=True, capture_output=True)
+    (tmp_path / "logs.jsonl").write_text(subprocess.check_output([sys.executable, HERE / "demo_data.py"], text=True))
+    subprocess.run([*CLI, "logs.jsonl"], cwd=tmp_path, check=True, capture_output=True)
     text = (tmp_path / "ossify_report.txt").read_text()
     assert "calls kept off the big AI" in text
     assert "password" not in text
@@ -339,7 +341,7 @@ def test_prepare_chat_logs(tmp_path):
     src = tmp_path / "logs.jsonl"
     src.write_text("".join(json.dumps({"messages": [{"role": "system", "content": r["system"]}, {"role": "user", "content": r["input"]}, {"role": "assistant", "content": r["output"]}]}) + "\n" for r in rows))
     out = tmp_path / "t.csv"
-    subprocess.run([sys.executable, str(ROOT / "cli.py"), "prepare", str(src), "--out", str(out)], check=True, capture_output=True)
+    subprocess.run([*CLI, "prepare", str(src), "--out", str(out)], check=True, capture_output=True)
     got = list(csv.DictReader(out.open()))
     assert len(got) == 150 and got[0]["system"] == rows[0]["system"] and got[0]["output"] == rows[0]["output"]
     assert load(out)[0][0] == rows[0]["system"]
@@ -545,7 +547,7 @@ def test_excel(tmp_path):
 def test_prepare_never_overwrites_the_original(tmp_path):
     write_csv(tmp_path / "tickets.csv", demo_rows()[:5])
     before = (tmp_path / "tickets.csv").read_bytes()
-    subprocess.run([sys.executable, ROOT / "cli.py", "prepare", "tickets.csv", "--system", "Label it. " * 200], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run([*CLI, "prepare", "tickets.csv", "--system", "Label it. " * 200], cwd=tmp_path, check=True, capture_output=True)
     assert (tmp_path / "tickets.csv").read_bytes() == before and (tmp_path / "tickets-ready.csv").is_file()
 
 
@@ -564,7 +566,7 @@ def test_rules_file_is_read_as_data(built, tmp_path):
 
 @pytest.mark.parametrize("args", [["missing.csv"], ["serve", "--upstream", "openai.com"], ["x.csv", "--target", "0"], ["serve", "--price-in", "1"], ["shrink", "missing.txt"]])
 def test_mistakes_get_plain_messages(tmp_path, args):
-    done = subprocess.run([sys.executable, ROOT / "cli.py", *args], cwd=tmp_path, capture_output=True, text=True)
+    done = subprocess.run([*CLI, *args], cwd=tmp_path, capture_output=True, text=True)
     assert done.returncode and "Traceback" not in done.stderr
 
 
@@ -572,7 +574,7 @@ def test_browser_app(tmp_path):
     import re
     import time
     env = {**os.environ, "OSSIFY_NO_BROWSER": "1", "OSSIFY_WORK": str(tmp_path / "w"), "OSSIFY_HOME": str(tmp_path / "h")}
-    process = subprocess.Popen([sys.executable, "-u", ROOT / "cli.py"], env=env, stdout=subprocess.PIPE, text=True)
+    process = subprocess.Popen([*CLI], env=env, stdout=subprocess.PIPE, text=True)
     try:
         for line in process.stdout:
             seen = re.search(r"(http://127\.0\.0\.1:\d+)/#(\S+)", line)
@@ -581,6 +583,14 @@ def test_browser_app(tmp_path):
         url, token = seen[1], {"X-Ossify-Token": seen[2]}
         with pytest.raises(urllib.error.HTTPError):
             post(url, "/demo", {})
+        with urllib.request.urlopen(url + "/license") as r:
+            assert b"FREE USE LICENSE" in r.read()
+        for path in ("/demo", "/upload?name=a.csv", "/scan"):
+            with pytest.raises(urllib.error.HTTPError):
+                post(url, path, {}, token)
+        assert not json.loads(post(url, "/state", {}, token)[0])["agreed"]
+        post(url, "/agree", {}, token)
+        assert json.loads(post(url, "/state", {}, token)[0])["agreed"]
         file = json.loads(post(url, "/demo", {}, token)[0])
         assert file["input"] == "input" and "600 examples" in file["info"]
         post(url, "/scan", {"name": file["name"], "input": "input", "output": "output"}, token)
@@ -869,7 +879,7 @@ def test_an_old_model_asks_for_a_new_scan(built, tmp_path):
 def test_label_makes_examples_and_resumes(tmp_path, upstream):
     Fake.reply = staticmethod(label_reply)
     (tmp_path / "list.txt").write_text("".join(r["input"] + "\n" for r in demo_rows()[:90]))
-    run_it = lambda **env: subprocess.run([sys.executable, ROOT / "cli.py", "label", "list.txt", "--prompt", SYSTEM, "--model", "m", "--upstream", upstream],
+    run_it = lambda **env: subprocess.run([*CLI, "label", "list.txt", "--prompt", SYSTEM, "--model", "m", "--upstream", upstream],
                                           cwd=tmp_path, capture_output=True, text=True, env={**os.environ, **env})
     assert "OPENAI_API_KEY" in run_it(OPENAI_API_KEY="").stderr
     assert run_it(OPENAI_API_KEY="k").returncode == 0
@@ -945,3 +955,19 @@ def test_many_categories_are_fine_with_enough_examples():
     from core import unfit
     assert unfit([(f"message {i}", f"kind {i % 77}") for i in range(900)]) is None
     assert "too many" in unfit([(f"message {i}", f"reply {i % 300}") for i in range(900)])
+
+
+@pytest.mark.skipif(ROOT != HERE, reason="needs the source")
+def test_shared_code_in_python_files_is_current():
+    sys.path.insert(0, str(HERE / "make"))
+    import common
+    assert (HERE / "common.txt").read_text(encoding="utf-8") == common.text()
+
+
+def test_license_is_shown_once(tmp_path):
+    env = {**os.environ, "OSSIFY_HOME": str(tmp_path / "h")}
+    go = lambda *args: subprocess.run([*CLI, *args], cwd=tmp_path, env=env, capture_output=True, text=True, encoding="utf-8")
+    assert "FREE USE LICENSE" in go("license").stdout and go("license", "--third-party").stdout.strip()
+    assert "you agree to its license" in go("demo").stderr
+    assert "license" not in go("demo").stderr
+    assert "0.6.0" in go("--version").stdout

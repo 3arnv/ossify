@@ -1,0 +1,50 @@
+OSSIFY FREE USE LICENSE
+Version 1.0, December 2026
+Copyright (c) 2026 Arnav Arvindkumar. All rights reserved.
+
+By installing or using Ossify, you agree to these terms. If you do not agree, do not use it.
+
+"Ossify" means the program in every form it comes in (the Windows, Mac and Linux programs and the Docker image), the Ossify Code inside the files it makes, and its documentation.
+"Code File" means a file that the "export" command or the "Get the file" button makes for you.
+"Ossify Code" means the parts of a Code File that are the same for everyone.
+"You" means you, and the company or group you use it for, including people who work for you.
+
+1. WHAT YOU MAY DO
+a) Use Ossify for free, for personal or business work, on as many of your own computers, servers and cloud accounts as you like.
+b) Put a Code File inside your own apps, and give or sell those apps to others. People who use your app may run the Code File as part of it.
+c) Make the copies you need to do that, such as backups, and Docker images kept in your own private registry.
+d) Publish your own test results about Ossify.
+
+2. WHAT YOU MAY NOT DO
+a) Give, sell, rent, lend or publish copies of the program or the Docker image. Send people to the official download instead.
+b) Offer Ossify itself to others as a hosted or paid service. Using it inside your own product, to answer your own product's AI calls, is fine.
+c) Reverse engineer, decompile, unpack or change the program, except where the law allows it even though these terms say no.
+d) Use Ossify, or anything learned by taking it apart, to build a product that competes with it.
+e) Remove or hide copyright or license notices, including the first line of a Code File.
+f) Give or sell a Code File by itself, outside an app.
+
+3. WHAT IS YOURS
+Your data, your examples, your reports, the answers you get, and the parts of a Code File learned from your examples are yours. Ossify itself stays owned by the copyright holder. This license lets you use it. It does not sell it to you.
+
+4. YOUR DATA
+Ossify runs on your computers and sends no data to the copyright holder. It saves examples and calls on your computer, and they may contain private text, so protect them. Calls it does not answer, and the ones it double-checks, go to the AI provider you choose, under that provider's terms. The base model is downloaded from Hugging Face the first time you train. You are responsible for having the right to use the data you give it.
+
+5. OTHER PEOPLE'S PARTS
+Some parts of Ossify were made by others and keep their own licenses, which are listed in THIRD_PARTY.txt. For those parts, their licenses apply instead of this one.
+
+6. NO WARRANTY
+Ossify comes "as is", with no warranty of any kind, express or implied, including merchantability, fitness for a particular purpose and non-infringement. It can give wrong answers. Test it before you rely on it, and do not use it where a wrong answer could hurt someone.
+
+7. LIMIT OF LIABILITY
+As far as the law allows, the copyright holder is not liable for any loss or damage of any kind from using Ossify, or from not being able to use it.
+
+8. ENDING
+If you break these terms, your license ends 30 days after you are told, unless you fix the problem in that time. When it ends, delete the program and stop using the Ossify Code. Sections 3, 6, 7 and 10 continue.
+
+9. NEW VERSIONS
+Later versions may come with different terms, including a price. The version you already have keeps these terms.
+
+10. LAW
+The laws of the State of Washington, USA apply. If one part of these terms cannot be enforced, the rest still applies.
+
+Need something these terms do not allow? Ask: arnavarvind4@gmail.com

@@ -318,4 +318,4 @@ def prepare(args):
         print(f"task {number}: {len(pairs):,} different examples, {len(labels)} different answers  [{name[:60] + '...' if len(name) > 60 else name}]")
         reason = unfit(pairs)
         print(f"  {reason}: stays on the big AI" if reason else f"  looks good. most common: {', '.join(f'{l} ({n})' for l, n in labels.most_common(3))}")
-    print(f"next: python3 ossify.pyz {out}")
+    print(f"next: ossify {out}")

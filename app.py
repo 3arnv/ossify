@@ -23,7 +23,7 @@ from core import tasks_of, unfit
 from data import INPUTS, OUTPUTS, find, read, table, text_of
 from demo_data import rows as demo_rows
 from export import KINDS
-from pages import APP
+from pages import APP, page
 
 WORK = Path(os.environ.get("OSSIFY_WORK") or Path.home() / "Ossify")
 TABLES = (".csv", ".tsv", ".txt", ".xlsx", ".xlsm")
@@ -51,10 +51,19 @@ class Job:
 
 
 def launch(args):
-    better = install.ready() and not neural.available()
-    env = {**os.environ, "OSSIFY_CHILD": "1", "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
-    return subprocess.Popen([str(install.PYTHON) if better else sys.executable, os.path.abspath(sys.argv[0]), *args], cwd=WORK, env=env,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+    env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+    return subprocess.Popen(install.command(*args), cwd=WORK, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
+
+
+def browse(address):
+    kept = dict(os.environ)
+    os.environ.clear()
+    os.environ.update(install.outside())
+    try:
+        webbrowser.open(address)
+    finally:
+        os.environ.clear()
+        os.environ.update(kept)
 
 
 def free_port(port):
@@ -146,6 +155,8 @@ def make_handler(desk, token, home):
             url = urllib.parse.urlsplit(self.path)
             if url.path == "/" and self.headers.get("Host") == home():
                 return self.send(200, APP, "text/html; charset=utf-8")
+            if url.path == "/license":
+                return self.send(200, page("LICENSE.txt") + b"\n\n" + page("THIRD_PARTY.txt"), "text/plain; charset=utf-8")
             report = WORK / "ossify_report.html"
             if url.path == "/report" and self.allowed(urllib.parse.parse_qs(url.query).get("t", [""])[0]) and report.is_file():
                 return self.send(200, report.read_bytes(), "text/html; charset=utf-8")
@@ -163,6 +174,9 @@ def make_handler(desk, token, home):
             url = urllib.parse.urlsplit(self.path)
             try:
                 if url.path == "/upload":
+                    if not install.agreed():
+                        self.close_connection = True
+                        raise ValueError("read and accept the license first")
                     name = re.sub(r"[^\w. -]", "_", Path(urllib.parse.parse_qs(url.query)["name"][0].replace("\\", "/")).name).lstrip(".") or "data.csv"
                     with open(WORK / name, "wb") as f:
                         while size > 0:
@@ -180,7 +194,12 @@ def make_handler(desk, token, home):
 
         def act(self, path, body):
             if path == "/state":
-                return {"better": neural.available() or install.ready(), "done": desk.job.done, "summary": desk.summary(), "serving": desk.serving()}
+                return {"agreed": install.agreed(), "better": neural.available(), "done": desk.job.done, "summary": desk.summary(), "serving": desk.serving()}
+            if path == "/agree":
+                install.agree()
+                return {}
+            if not install.agreed():
+                raise ValueError("read and accept the license first")
             if path == "/progress":
                 return {"lines": desk.job.lines[-60:], "percent": desk.job.percent, "done": desk.job.done, "code": desk.job.code, "summary": desk.summary(), "serving": desk.serving()}
             if path == "/demo":
@@ -206,10 +225,6 @@ def make_handler(desk, token, home):
                     raise ValueError("pick a kind of file")
                 desk.job.start(["export", str(Path("out") / "examples.jsonl"), "--file", "ossify" + body["kind"]])
                 return {}
-            if path == "/install":
-                desk.job.start(["setup"])
-                desk.scanned = False
-                return {}
             if path == "/serve":
                 return {"port": desk.serve()}
             if path == "/stop":
@@ -233,7 +248,7 @@ def main():
     address = f"http://127.0.0.1:{server.server_port}/#{token}"
     print(f"Ossify is open in your browser. If it is not, go to:\n\n  {address}\n\nfiles are kept in {WORK}\nkeep this window open. Press Ctrl+C to stop.", flush=True)
     if not os.environ.get("OSSIFY_NO_BROWSER"):
-        webbrowser.open(address)
+        browse(address)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
         server.serve_forever()

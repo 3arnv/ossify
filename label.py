@@ -70,4 +70,4 @@ def label(args):
                     w.writerow([system, text, answer])
             f.flush()
             print(f"  {min(start + 40, len(todo)):,} of {len(todo):,}", file=sys.stderr)
-    print(f"saved to {out}\nnext: python3 ossify.pyz export {out}")
+    print(f"saved to {out}\nnext: ossify export {out}")

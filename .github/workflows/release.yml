@@ -1,0 +1,79 @@
+name: build programs
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: linux-x64, os: ubuntu-24.04, container: "quay.io/pypa/manylinux_2_28_x86_64"}
+          - {name: linux-arm64, os: ubuntu-24.04-arm, container: "quay.io/pypa/manylinux_2_28_aarch64"}
+          - {name: macos-arm64, os: macos-15}
+          - {name: windows-x64, os: windows-2025}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: get uv
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then powershell -c "irm https://astral.sh/uv/install.ps1 | iex"; else curl -LsSf https://astral.sh/uv/install.sh | sh; fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: install the parts
+        run: |
+          uv venv --python 3.13 --managed-python .v
+          if [ "$RUNNER_OS" = Linux ]; then uv pip install --python .v --index-strategy unsafe-best-match --extra-index-url https://download.pytorch.org/whl/cpu -r <(sed 's/^torch==.*/&+cpu/' make/requirements.txt); else uv pip install --python .v -r make/requirements.txt; fi
+          if [ "$RUNNER_OS" = Windows ]; then echo "$PWD/.v/Scripts" >> "$GITHUB_PATH"; else echo "$PWD/.v/bin" >> "$GITHUB_PATH"; fi
+      - name: test the source
+        run: python -m pytest -q tests
+      - name: compile
+        run: |
+          python make/notices.py
+          python make/compile.py
+      - name: bundle
+        run: |
+          cd dist
+          pyinstaller --noconfirm --log-level ERROR --distpath app --workpath w ../make/ossify.spec
+          python ../make/leaks.py app/ossify
+      - name: test the program
+        run: |
+          mkdir -p "$RUNNER_TEMP/moved" && cp -R dist/app/ossify "$RUNNER_TEMP/moved/"
+          python make/smoke.py "$RUNNER_TEMP/moved/ossify/ossify$([ "$RUNNER_OS" = Windows ] && echo .exe)"
+      - name: run every test on the program
+        run: OSSIFY_ROOT="$PWD/dist/locked" OSSIFY_BIN="$PWD/dist/app/ossify/ossify$([ "$RUNNER_OS" = Windows ] && echo .exe)" python -m pytest -q tests
+      - name: pack
+        if: runner.os != 'Windows'
+        run: mkdir -p dist/out && tar -C dist/app -czf "dist/out/ossify-${{ matrix.name }}.tar.gz" ossify
+      - name: make the Windows installer
+        if: runner.os == 'Windows'
+        run: |
+          command -v iscc || ls "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" || choco install innosetup -y --no-progress
+          export PATH="$PATH:/c/Program Files (x86)/Inno Setup 6"
+          export OSSIFY_VERSION="$(dist/app/ossify/ossify.exe --version | cut -d' ' -f2 | tr -d '\r')"
+          ISCC.exe make/windows.iss
+      - name: test the Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($turn in 1, 2) { Start-Process dist/out/ossify-windows-x64-setup.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait }
+          $paths = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if (($paths -split ';' | Where-Object { $_ -like '*Programs\Ossify' }).Count -ne 1) { throw "PATH is wrong: $paths" }
+          & "$env:LOCALAPPDATA\Programs\Ossify\ossify.exe" --version
+          if ($LASTEXITCODE) { throw 'did not start' }
+          Start-Process "$env:LOCALAPPDATA\Programs\Ossify\unins000.exe" -ArgumentList '/VERYSILENT' -Wait
+          Start-Sleep 5
+          if (([Environment]::GetEnvironmentVariable('Path', 'User')) -like '*Programs\Ossify*') { throw 'PATH was not cleaned' }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ossify-${{ matrix.name }}
+          path: dist/out/*
+          compression-level: 0
+          retention-days: 5

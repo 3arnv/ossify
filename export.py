@@ -1,10 +1,10 @@
 import base64
-import inspect
 import json
 import re
 from pathlib import Path
 
-from core import ALONE, KNOWN, VERSION, build_groups, canon, failing, features, grams, learn, norm, restore, sort_of, strip, swap, unfit
+from core import ALONE, KNOWN, VERSION, build_groups, learn, restore, swap, unfit
+from install import LICENSE_URL
 from pages import page
 
 KINDS = (".js", ".mjs", ".cjs", ".ts", ".py")
@@ -34,10 +34,9 @@ def fill(code, **parts):
 
 def written(out, data):
     kind, shape = Path(out).suffix, json.dumps(data, ensure_ascii=True, separators=(",", ":"))
-    top = f"Made by Ossify {VERSION}. Do not edit by hand: run export again."
+    top = f"Made by Ossify {VERSION}. Do not edit by hand: run export again. Free to use under {LICENSE_URL}"
     if kind == ".py":
-        common = "\n\n\n".join(inspect.getsource(f).strip() for f in (sort_of, norm, canon, grams, features, strip, failing, scrambled))
-        return f"# {top}\n" + fill(page("inline.txt").decode(), COMMON=common, SHARE=str(KNOWN), RANGES=repr(ALONE), DATA=repr(shape))
+        return f"# {top}\n" + fill(page("inline.txt").decode(), COMMON=page("common.txt").decode().strip(), SHARE=str(KNOWN), RANGES=repr(ALONE), DATA=repr(shape))
     code = page("inline.ts").decode()
     if kind != ".ts":
         code = TYPES.sub("", re.sub(r"export interface Options \{.*?\n\}\n\n", "", code, flags=re.S))
