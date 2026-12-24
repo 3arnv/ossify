@@ -1,3 +1,4 @@
+import collections
 import functools
 import hashlib
 import importlib.util
@@ -95,8 +96,11 @@ def closeness(net, texts):
     return (embed(tokenizer, base, texts, net["style"], net["length"]) @ net["seen"].T).max(dim=1).values
 
 
-def floor(net, texts):
-    return float(closeness(net, texts).quantile(0.01))
+def floors(net, texts):
+    import torch
+    with torch.inference_mode():
+        found = embed(net["tokenizer"], net["base"], texts, net["style"], net["length"])
+        return float(closeness(net, texts).quantile(0.02)), float(net["head"](found).max(1).values.quantile(0.02))
 
 
 def batches(data, order, size=32):
@@ -152,17 +156,33 @@ def train(rows, labels):
     return {"tokenizer": tokenizer, "base": base, "head": head.eval(), "seen": inputs, "length": length, "style": style, "plain": source, "shared": "base-" + hashlib.sha256(source.encode()).hexdigest()[:8]}
 
 
-def guess(net, labels, text, cut, hint=None):
+def judge(net, jobs, labels, cut, least):
     import torch
-    with LOCK, torch.inference_mode():
-        if float(closeness(net, [text])[0]) < cut:
-            return None, 0.0
-        odds = net["head"](vectors(net["tokenizer"], net["base"], [text], net["style"], net["length"])).log_softmax(1)[0]
-        if hint:
-            odds = (1 - BLEND) * odds + BLEND * torch.tensor(hint).log_softmax(0)
-        odds = odds.softmax(0)
-    best = int(odds.argmax())
-    return labels[best], float(odds[best])
+    texts = [job["text"] for job in jobs]
+    with torch.inference_mode():
+        near = closeness(net, texts)
+        scores = net["head"](embed(net["tokenizer"], net["base"], texts, net["style"], net["length"]))
+        hints = torch.tensor([job["hint"] or [0.0] * len(labels) for job in jobs])
+        odds = ((1 - BLEND) * scores.log_softmax(1) + BLEND * hints.log_softmax(1)).softmax(1)
+        sure, best = odds.max(1)
+        for job, close, top, chance, k in zip(jobs, near.tolist(), scores.max(1).values.tolist(), sure.tolist(), best.tolist()):
+            job["said"] = (labels[k], chance) if close >= cut and top >= least else (None, 0.0)
+
+
+def guess(net, labels, text, cut, least, hint=None):
+    job, waiting = {"text": text, "hint": hint}, net.setdefault("waiting", collections.deque())
+    waiting.append(job)
+    with LOCK:
+        while "said" not in job:
+            jobs = [waiting.popleft() for _ in range(min(16, len(waiting)))]
+            try:
+                judge(net, jobs, labels, cut, least)
+            except Exception as e:
+                for one in jobs:
+                    one["said"] = e
+    if isinstance(job["said"], Exception):
+        raise job["said"]
+    return job["said"]
 
 
 def store(net, folder, out):

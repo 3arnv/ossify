@@ -14,7 +14,7 @@ from pathlib import Path
 import neural
 from data import read
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 NO_SYSTEM = "(no system prompt)"
 LEVELS, KNOWN, INSTANT, FORMAT = 127, 0.8, 0.9, 2
 
@@ -245,7 +245,7 @@ def predict(model, text):
     if not known(model, text):
         return None, 0.0
     if "tiny" in model:
-        return neural.guess(model["_net"], model["labels"], text, model["cut"], scored(model["tiny"], text))
+        return neural.guess(model["_net"], model["labels"], text, model["cut"], model["least"], scored(model["tiny"], text))
     label, sure, top = weigh(model, text)
     return (None, 0.0) if top < model["low"] else (label, sure)
 
@@ -343,7 +343,7 @@ def learn_neural(rows, target):
     rules, tiny = learn_rules(train, check, target), train_model(train)
     tiny["low"] = floor_of([top for (label, _, top), y in ((weigh(tiny, x), y) for x, y in check) if label == y])
     model = {"labels": tiny["labels"], "vocab": dict.fromkeys(word for x, _ in train for word in norm(x).split()), "tiny": tiny, "_net": neural.train(train, tiny["labels"])}
-    model["cut"] = neural.floor(model["_net"], [x for x, _ in check])
+    model["cut"], model["least"] = neural.floors(model["_net"], [x for x, _ in check])
     task = {"rules": rules, "model": model, "threshold": None}
     left = [(predict(model, x), y) for x, y in check if answer(task, x)[0] is None]
     task["threshold"] = lowest([(sure, label == y) for (label, sure), y in left if label is not None], target)

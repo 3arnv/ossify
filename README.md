@@ -41,6 +41,8 @@ Send your app's AI calls to it by changing one setting:
 | --- | --- |
 | OpenAI library, any language | `OPENAI_BASE_URL=http://127.0.0.1:8787/v1` |
 | Claude library | `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` |
+| Gemini library | base URL `http://127.0.0.1:8787` |
+| Azure OpenAI | endpoint `http://127.0.0.1:8787`, plus `serve --upstream https://YOUR-NAME.openai.azure.com` |
 | Another OpenAI-style provider | the OpenAI setting, plus `serve --upstream https://openrouter.ai/api/v1` |
 
 The big AI still answers every call. Open `http://127.0.0.1:8787/dashboard` to see how often Ossify would have answered, how often it matched, and what that would have saved. When you like the numbers, start it again without `--shadow`.
@@ -54,7 +56,8 @@ If calls must reach it over the internet, for example from Supabase or Vercel fu
 - A call it knows and is sure about is answered here. The reply has the same shape your provider uses, and an `X-Ossify-Tier` header says who answered: `code`, `model`, `cache` or `llm`.
 - 1 in 20 of those is also checked against the big AI (`--check-every N` changes that). If a task stops matching, it goes back to the big AI by itself, and returns once it matches again.
 - If your examples did not say which prompt they belong to, each new prompt is tested on 20 live calls before Ossify answers any of them. A prompt that asks for something else, such as writing a reply, is left alone.
-- Everything else goes straight to your provider unchanged: streaming, tool calls, images, embeddings and every other endpoint.
+- Plain, streaming, JSON and forced single-tool calls are all answered here in the format your library expects. So are prompts with example messages, as long as the examples stay the same on every call. If you change the JSON format or the tool, that counts as a new job.
+- Everything else goes straight to your provider unchanged: longer chats, optional tools, images, embeddings and every other endpoint.
 - If Ossify's own model fails to load or breaks, calls go to the big AI.
 
 ## Fix wrong answers
@@ -75,12 +78,18 @@ If you cannot or do not want to run a server, get one code file instead:
 python3 ossify.pyz export tickets.csv
 ```
 
-This needs no `setup`. It writes `ossify.js` (use `--file ossify.ts` for TypeScript), which works in Node, Deno, browsers, and Supabase, Vercel or Cloudflare functions. It has no dependencies and calls nothing.
+This needs no `setup`. It writes `ossify.js`, which works in Node, Deno, browsers, and Supabase, Vercel or Cloudflare functions. Use `--file ossify.ts` for TypeScript, `ossify.py` for Python, or `ossify.cjs` for Node code that uses `require`. It has no dependencies and calls nothing.
 
 ```js
 import { sort } from "./ossify.js";
 
 const label = await sort(message, () => askMyAI(message), { shadow: true });
+```
+
+```python
+from ossify import sort
+
+label = sort(message, lambda: ask_my_ai(message), shadow=True)
 ```
 
 Give `sort` the same text your examples have in their `input` column. While `shadow` is on, your AI still answers everything and each comparison prints `ossify match` or `ossify MISMATCH`. Remove `shadow` to go live: `sort` then answers when it is sure, asks your AI when it is not, and still double-checks 1 in 20 (`checkEvery`). If your examples have more than one prompt, pick one with `{ task: 2 }`; `export` prints the numbers.
@@ -89,12 +98,14 @@ It uses the simpler small model, so it answers fewer calls than the full version
 
 | Data | Examples | Answered | Matched |
 | --- | --- | --- | --- |
-| Bank support, 77 answers | 10,000 | 81% | 95% |
-| Voice commands, 18 answers | 11,500 | 66% | 97% |
-| Voice commands, 18 answers | 1,500 | 45% | 96% |
-| Voice commands, 4 answers | 1,000 | 38% | 97% |
+| Bank support, 77 answers | 10,000 | 86% | 96% |
+| Assistant requests, 150 answers | 18,000 | 89% | 96% |
+| Voice commands, 18 answers | 11,500 | 75% | 97% |
+| Voice commands, 18 answers | 1,500 | 53% | 96% |
+| Voice commands, 4 answers | 1,000 | 66% | 99% |
+| Voice commands, 4 answers | 300 | 46% | 99% |
 
-It is also easier to fool: between 3% and 13% of messages that had nothing to do with the task got an answer anyway. It cannot retrain or switch itself off, so watch the mismatches and export again when you have new examples. The file holds single words and short phrases from your examples, but no whole messages.
+It is easier to fool than the full version. In our tests up to 4% of messages that had nothing to do with the task still got an answer, and 12% of trick questions written to sound close to the task did. If your categories include a catch-all such as `general`, off-topic messages often land there. If its answers start to differ from your AI, that task switches itself off and comes back once they match again. Save your AI's answers with `onAI` and export again to teach it more. The file holds single words and short phrases from your examples, but no whole messages.
 
 ## No saved examples?
 
@@ -102,10 +113,10 @@ Make some from a list of messages, one per line. This asks your AI once per mess
 
 ```
 export OPENAI_API_KEY=...
-python3 ossify.pyz label messages.txt --prompt prompt.txt --model gpt-4o-mini
+python3 ossify.pyz label messages.txt --prompt prompt.txt --model your-model
 ```
 
-Use the prompt and model your app uses. Add `--upstream` for another OpenAI-style provider. If it stops, run it again and it carries on.
+Use the prompt and model your app uses. For Claude, set `ANTHROPIC_API_KEY` instead. Add `--upstream` for another OpenAI-style provider. If it stops, run it again and it carries on.
 
 ## Keep learning while it runs
 
@@ -133,10 +144,9 @@ Run `python3 ossify.pyz serve`, point your app at it, and calls are saved to `lo
 ## Limits
 
 - It only takes over calls that pick one answer from a fixed set. Calls where the AI writes text stay on the big AI.
-- Calls with example conversations in the messages, and streaming calls, always go to the big AI.
 - "Matched" means it agreed with your AI, not that your AI was right.
 - A message unlike anything in your examples goes to the big AI. A few off-topic ones can still slip through.
-- The base model is English only. Set `OSSIFY_MODEL` to a multilingual one such as `BAAI/bge-m3` for other languages. This is not tested.
+- The one-file version was tested in English and 10 more languages: Spanish, French, German, Portuguese, Hindi, Arabic, Thai, Japanese, Chinese and Korean. It matched 96 to 98% of the time and answered 58 to 81% of messages. The full version picks an English or a multilingual model by itself. We have tested that one in English and Spanish. Set `OSSIFY_MODEL` to use another model.
 - It does not use a graphics chip.
 - Your app now depends on Ossify running. On a server, start it with something that restarts it, such as systemd or Docker.
 

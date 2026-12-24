@@ -71,6 +71,11 @@ class Wire:
                 line.close()
         line = self.fresh(*spot)
         try:
+            try:
+                line.connect()
+            except ConnectionError:
+                time.sleep(0.2)
+                line.connect()
             line.request(method, path, body, headers)
             return Reply(self, spot, line, line.getresponse())
         except BaseException:
@@ -432,8 +437,6 @@ def make_handler(state):
                     self.close_connection = True
                     self.send_header("Connection", "close")
                 self.end_headers()
-                if bare:
-                    r.read()
                 while not bare:
                     try:
                         piece = r.read1(65536) if hasattr(r, "read1") else r.read(65536)
@@ -449,6 +452,7 @@ def make_handler(state):
                     size += len(piece)
                     if keep and size <= KEPT:
                         kept.append(piece)
+                r.read()
             return (b"".join(kept) if size <= KEPT else b"") if r.status == 200 else None
 
         def handle_one_request(self):
