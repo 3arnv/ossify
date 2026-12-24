@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from core import ALONE, KNOWN, VERSION, build_groups, canon, failing, features, grams, learn, norm, sort_of, strip, swap, unfit
+from core import ALONE, KNOWN, VERSION, build_groups, canon, failing, features, grams, learn, norm, restore, sort_of, strip, swap, unfit
 from pages import page
 
 KINDS = (".js", ".mjs", ".cjs", ".ts", ".py")
@@ -46,7 +46,15 @@ def written(out, data):
     return f"// {top}\n" + fill(code, ALONE="".join(f"\\u{{{a:x}}}-\\u{{{b:x}}}" for a, b in ALONE), KNOWN=str(KNOWN), DATA=shape)
 
 
-def export(source, out, target, fixes, columns, say=print):
+def teachers(folder):
+    try:
+        return [task for task in restore(folder)["tasks"] if "_net" in task["model"]]
+    except (SystemExit, OSError, KeyError):
+        return []
+
+
+def export(source, out, target, fixes, columns, say=print, kind="simple", folder="out"):
+    ready = teachers(folder) if kind == "taught" else []
     groups, fixed, _ = build_groups([source], fixes, columns)
     done = []
     for number, (system, rows) in enumerate(groups):
@@ -55,7 +63,7 @@ def export(source, out, target, fixes, columns, say=print):
             say(f"skipped {len(rows):,} examples: {reason}")
             continue
         say(f"{100 * number // len(groups)}% learning from {len(rows):,} different examples")
-        task, result = learn(system, rows, target, fixed=fixed.get(system))
+        task, result = learn(system, rows, target, kind, fixed.get(system), ready)
         (rules, a), (model, b), _ = result["stats"].values()
         name = " ".join((system or "(no instructions)").split())
         say(f"task {len(done) + 1}: tested on {result['tested']:,} examples it had not seen  [{name[:60]}]")

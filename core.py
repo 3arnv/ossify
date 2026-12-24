@@ -1,5 +1,6 @@
 import ast
 import functools
+import hashlib
 import json
 import math
 import os
@@ -12,11 +13,12 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 import neural
+import meaning
 from data import read
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 NO_SYSTEM = "(no system prompt)"
-LEVELS, KNOWN, INSTANT, FORMAT = 127, 0.8, 0.9, 2
+LEVELS, KNOWN, INSTANT, FORMAT, SMALL, PLENTY = 127, 0.8, 0.9, 2, 5000, 15000
 
 
 ALONE = ((0x0E00, 0x0EFF), (0x1000, 0x109F), (0x1780, 0x17FF), (0x3040, 0x30FF), (0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0x20000, 0x3FFFF))
@@ -196,26 +198,51 @@ def softmax(rows, scale):
     return [o / total for o in odds]
 
 
-def train_model(train, epochs=8, speed=5):
-    labels = sorted({y for _, y in train})
-    number = {y: i for i, y in enumerate(labels)}
-    data = [(features(x), number[y]) for x, y in train]
-    data = [(found, y) for found, y in data if found]
-    weights = {g: [0.0] * len(labels) for found, _ in data for g in found}
-    order = random.Random(0)
-    for epoch in range(epochs):
-        order.shuffle(data)
-        for found, y in data:
-            scale = 1 / math.sqrt(len(found))
-            rows = [weights[g] for g in found]
-            step = speed / (1 + epoch) * scale
-            moves = [(i, step * ((i == y) - p)) for i, p in enumerate(softmax(rows, scale)) if i == y or p > 0.005]
-            for row in rows:
-                for i, move in moves:
-                    row[i] += move
+def finish(labels, rows):
+    size = max((abs(w) for row in rows.values() for w in row), default=1) / LEVELS or 1
+    rows = {name: [round(w / size) for w in row] for name, row in rows.items()}
+    return {"labels": labels, "size": size, "weights": {name: row for name, row in rows.items() if name[0] != "#" and " " not in name or max(map(abs, row)) > 1}}
+
+
+def train_words(data, labels, epochs, speed, drop, own):
     seen = Counter(g for found, _ in data for g in found)
-    size = max((abs(w) for row in weights.values() for w in row), default=1) / LEVELS or 1
-    return {"labels": labels, "size": size, "weights": {g: [round(w / size) for w in row] for g, row in weights.items() if seen[g] > 1}}
+    number = {g: i for i, g in enumerate(seen)}
+    place, names, _, _ = meaning.table()
+    weights, senses = meaning.fit([([number[g] for g in found], [place[g] for g in found if g in place], truth) for found, truth in data], len(seen), len(labels), epochs, speed, drop)
+    rows = {g: weights[i] for g, i in number.items() if seen[g] > 1}
+    near = {names[i]: senses[i] for i in meaning.close(own)}
+    for name, sense in near.items():
+        rows[name] = rows[name] + sense if name in rows else sense
+    for name in [name for name in rows if name in place and name not in near]:
+        del rows[name]
+    return finish(labels, {name: row.tolist() for name, row in rows.items()})
+
+
+def train_model(train, extra=(), labels=None, speed=5, drop=0.2):
+    labels = labels or sorted({y for _, y in train})
+    number = {y: i for i, y in enumerate(labels)}
+    data = [(features(x), number[y]) for x, y in train] + [(features(x), odds) for x, odds in extra]
+    data = [(found, truth) for found, truth in data if found]
+    epochs = min(8, max(3, math.ceil(60000 / max(1, len(data))))) if extra else 8
+    if meaning.table():
+        return train_words(data, labels, epochs, speed, drop, {word for x, _ in train for word in norm(x).split()})
+    weights = {g: [0.0] * len(labels) for found, _ in data for g in found}
+    order, done, total = random.Random(0), 0, epochs * len(data)
+    for _ in range(epochs):
+        order.shuffle(data)
+        for found, truth in data:
+            scale = 1 / math.sqrt(len(found) * (1 - drop))
+            rows = [weights[g] for g in found if order.random() >= drop]
+            step = speed * (1 + math.cos(math.pi * done / total)) / 2 * scale
+            done += 1
+            if rows:
+                goal = truth if isinstance(truth, int) else None
+                moves = [(i, step * ((i == goal if goal is not None else truth[i]) - p)) for i, p in enumerate(softmax(rows, scale)) if i == goal or p > 0.005]
+                for row in rows:
+                    for i, move in moves:
+                        row[i] += move
+    seen = Counter(g for found, _ in data for g in found)
+    return finish(labels, {g: row for g, row in weights.items() if seen[g] > 1})
 
 
 def known(model, text):
@@ -245,7 +272,10 @@ def predict(model, text):
     if not known(model, text):
         return None, 0.0
     if "tiny" in model:
-        return neural.guess(model["_net"], model["labels"], text, model["cut"], model["least"], scored(model["tiny"], text))
+        hint = scored(model["tiny"], text)
+        if hint and max(hint) < model.get("faint", 0):
+            return None, 0.0
+        return neural.guess(model["_net"], model["labels"], text, model["cut"], model["least"], hint)
     label, sure, top = weigh(model, text)
     return (None, 0.0) if top < model["low"] else (label, sure)
 
@@ -278,6 +308,13 @@ def affix_of(rows):
     return [start, end] if len(start) + len(end) >= 4 and all(len(w) > len(start) + len(end) for w in words) else None
 
 
+def plain_match(tiny, ruled, text):
+    if ruled is None or not known(tiny, text):
+        return False
+    label, sure, top = weigh(tiny, text)
+    return label == ruled and sure >= INSTANT and top >= tiny["low"]
+
+
 def answer(task, text):
     text = norm(text)
     if text in task.get("fixed", {}):
@@ -287,10 +324,8 @@ def answer(task, text):
         return None, "llm"
     model, limit = task["model"], task["threshold"]
     ruled = apply_rules(task["rules"], text)
-    if ruled is not None and "tiny" in model and known(model["tiny"], text):
-        label, sure, top = weigh(model["tiny"], text)
-        if label == ruled and sure >= INSTANT and top >= model["tiny"]["low"]:
-            return label, "code"
+    if "tiny" in model and plain_match(model["tiny"], ruled, text):
+        return ruled, "code"
     if ruled is None and limit is None:
         return None, "llm"
     label, sure = predict(model, text)
@@ -311,8 +346,8 @@ def unfit(rows):
         return "too many different answers, this only works for sorting into categories"
 
 
-def floor_of(tops):
-    return sorted(tops)[len(tops) // 20] if tops else 0.0
+def floor_of(tops, part=20):
+    return sorted(tops)[len(tops) // part] if tops else 0.0
 
 
 def tally(tried):
@@ -325,35 +360,109 @@ def tally(tried):
     return stats, wrong.most_common(5)
 
 
-def learn_simple(rows, target):
-    tried = []
-    for train, test in folds(rows):
-        model, rules = train_model(train), steady_rules(train, target)
-        for text, truth in test:
-            tried.append((apply_rules(rules, text), *(weigh(model, text) if known(model, text) else (None, 0.0, 0.0)), truth))
+def attempt(model, rules, test):
+    return [(apply_rules(rules, text), *(weigh(model, text) if known(model, text) else (None, 0.0, 0.0)), truth) for text, truth in test]
+
+
+def settle(tried, target):
     low = floor_of([top for _, label, _, top, truth in tried if label == truth])
     tried = [(ruled, label if top >= low else None, sure, truth) for ruled, label, sure, top, truth in tried]
     limit = lowest([(sure, label == truth) for ruled, label, sure, truth in tried if label is not None and label != ruled], target)
-    given = [(label, "code" if label == ruled else "model" if limit is not None and sure >= limit else "llm", truth) if label is not None else (None, "llm", truth) for ruled, label, sure, truth in tried]
+    return low, limit, [(label, "code" if label == ruled else "model" if limit is not None and sure >= limit else "llm", truth) if label is not None else (None, "llm", truth) for ruled, label, sure, truth in tried]
+
+
+def learn_simple(rows, target):
+    tried = [one for train, test in folds(rows) for one in attempt(train_model(train), steady_rules(train, target), test)]
+    low, limit, given = settle(tried, target)
     return {"rules": steady_rules(rows, target), "model": {**train_model(rows), "low": low}, "threshold": limit}, given
 
 
-def learn_neural(rows, target):
+def turns(rows):
+    if len(rows) < SMALL:
+        return list(folds(rows, 3))
     train, check, test = split(rows)
-    rules, tiny = learn_rules(train, check, target), train_model(train)
-    tiny["low"] = floor_of([top for (label, _, top), y in ((weigh(tiny, x), y) for x, y in check) if label == y])
-    model = {"labels": tiny["labels"], "vocab": dict.fromkeys(word for x, _ in train for word in norm(x).split()), "tiny": tiny, "_net": neural.train(train, tiny["labels"])}
-    model["cut"], model["least"] = neural.floors(model["_net"], [x for x, _ in check])
-    task = {"rules": rules, "model": model, "threshold": None}
-    left = [(predict(model, x), y) for x, y in check if answer(task, x)[0] is None]
-    task["threshold"] = lowest([(sure, label == y) for (label, sure), y in left if label is not None], target)
-    return task, [(*answer(task, x), y) for x, y in test]
+    return [(train, check + test)]
 
 
-def learn(system, rows, target, kind="simple", fixed=None):
+def learn_taught(rows, target, net=None):
+    labels, each, tried, extra = sorted({y for _, y in rows}), min(12, max(3, 20000 // len(rows))), [], []
+
+    def lessons(net, taught, some):
+        texts, place = meaning.vary([x for x, _ in some], each, len(some)), [labels.index(y) for y in sorted({y for _, y in taught})]
+        for text, odds in zip(texts, neural.odds(net, texts)):
+            full = [0.0] * len(labels)
+            for i, chance in zip(place, odds):
+                full[i] = chance
+            yield text, full
+
+    parts = turns(rows)
+    rounds = len(parts) + (len(parts) > 1)
+    if not net and rounds > 1:
+        neural.say(f"learning in {rounds} rounds, so every example gets tested while it is new")
+    for number, (train, held) in enumerate(parts):
+        net = net or neural.train(train, sorted({y for _, y in train}), number, rounds)
+        extra = list(lessons(net, train, train))
+        tried += attempt(train_model(train, extra, labels), steady_rules(train, target), held)
+        if len(parts) == 1:
+            extra += lessons(net, train, held)
+        net = None
+    if len(parts) > 1:
+        extra = list(lessons(neural.train(rows, labels, len(parts), rounds), rows, rows))
+    low, limit, given = settle(tried, target)
+    return {"rules": steady_rules(rows, target), "model": {**train_model(rows, extra, labels), "low": low}, "threshold": limit}, given
+
+
+def mark_of(rows):
+    return hashlib.sha256(json.dumps(split(rows)[0]).encode()).hexdigest()
+
+
+def foresee(task, held):
+    model = task["model"]
+    jobs = [{"text": x, "hint": scored(model["tiny"], x)} for x, _ in held]
+    neural.judge(model["_net"], jobs, model["labels"], model["cut"], model["least"])
+    for (text, truth), job in zip(held, jobs):
+        ruled = apply_rules(task["rules"], text)
+        label, sure = job["said"] if known(model, text) and not (job["hint"] and max(job["hint"]) < model["faint"]) else (None, 0.0)
+        tier = "code" if plain_match(model["tiny"], ruled, text) else "model" if label is not None and label == ruled else "llm"
+        yield ruled if tier != "llm" else label, tier, sure, truth
+
+
+def learn_neural(rows, target):
+    def make(some, rules, turn, rounds):
+        tiny = train_model(some)
+        words = [word for x, _ in some for word in norm(x).split()] + [g for g in tiny["weights"] if g[0] != "#" and " " not in g]
+        return {"rules": rules, "model": {"labels": tiny["labels"], "vocab": dict.fromkeys(words), "tiny": tiny, "_net": neural.train(some, tiny["labels"], turn, rounds)}, "threshold": None}
+
+    parts, tried, floors = turns(rows), [], []
+    rounds = len(parts) + (len(parts) > 1)
+    if rounds > 1:
+        neural.say(f"learning in {rounds} rounds, so every example gets tested while it is new")
+    for number, (train, held) in enumerate(parts):
+        task = make(train, steady_rules(train, target), number, rounds)
+        model = task["model"]
+        tops = [top for (label, _, top), y in ((weigh(model["tiny"], x), y) for x, y in held) if label == y]
+        model["tiny"]["low"], model["faint"] = floor_of(tops), floor_of(tops, 100)
+        model["cut"], model["least"] = neural.floors(model["_net"], [x for x, _ in held])
+        floors.append((model["tiny"]["low"], model["faint"], model["cut"], model["least"]))
+        tried += foresee(task, held)
+    if len(parts) > 1:
+        task = make(rows, steady_rules(rows, target), len(parts), rounds)
+        model = task["model"]
+        model["tiny"]["low"], model["faint"], model["cut"], model["least"] = (sum(column) / len(column) for column in zip(*floors))
+    else:
+        task["mark"] = mark_of(rows)
+    limit = task["threshold"] = lowest([(sure, label == truth) for label, tier, sure, truth in tried if tier == "llm" and label is not None], target)
+    return task, [(label, tier if tier != "llm" else "model", truth) if tier != "llm" or label is not None and limit is not None and sure >= limit else (None, "llm", truth) for label, tier, sure, truth in tried]
+
+
+def learn(system, rows, target, kind="simple", fixed=None, teachers=()):
     affix = affix_of(rows)
     inner = [(strip(affix, x), y) for x, y in rows] if affix else rows
-    made, tried = (learn_neural if kind == "neural" else learn_simple)(inner, target)
+    if kind == "taught" and len(inner) <= PLENTY:
+        mark = mark_of(inner)
+        made, tried = learn_taught(inner, target, next((t["model"]["_net"] for t in teachers if t.get("mark") == mark), None))
+    else:
+        made, tried = (learn_neural if kind == "neural" else learn_simple)(inner, target)
     stats, confused = tally(tried)
     share = (stats["code"][0] + stats["model"][0]) / len(tried)
     return {"system": system, **made, "affix": affix, "fixed": fixed or {}, "share": share}, {

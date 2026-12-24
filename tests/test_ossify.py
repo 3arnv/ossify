@@ -892,3 +892,50 @@ def test_bad_sizes_are_refused(built, tmp_path, upstream):
         with socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as s:
             s.sendall(f"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: {size}\r\n\r\n".encode())
             assert b" 400 " in s.recv(200)
+
+
+def test_word_meanings_help_with_words_never_seen():
+    pytest.importorskip("numpy")
+    import core
+    import meaning
+    place, names, rows, _ = meaning.table()
+    assert len(names) == len(place) == len(rows) > 20000 and "refund" in place
+    assert "refunds" in meaning.alike("refund") and meaning.alike("zzqqx") == ()
+    things = {"animal": "dog cat horse sheep rabbit goat pig cow".split(), "drink": "coffee tea juice milk water wine soda beer".split()}
+    rows = [(f"{start} {thing} {end}", label) for label, all_ in things.items() for thing in all_ for start in ("a", "the", "one", "my") for end in ("please", "now", "here")]
+    model = core.train_model(rows)
+    assert core.weigh(model, "my lamb now")[0] == "animal" and core.weigh(model, "my lemonade now")[0] == "drink"
+    assert core.known(model, "my lamb now") and not core.known(model, "quantum parliament treaty")
+
+
+def test_works_without_numpy(monkeypatch):
+    import core
+    import meaning
+    monkeypatch.setattr(meaning, "table", lambda: None)
+    rows = [(r["input"], r["output"]) for r in demo_rows()[:400]]
+    task, result = core.learn(None, core.tasks_of([[{"input": x, "output": y} for x, y in rows]])[0][1], 0.95)
+    assert task["share"] > 0.3 and all(len(row) == len(task["model"]["labels"]) for row in task["model"]["weights"].values())
+    assert meaning.vary(["one two three four five"], 5) == meaning.vary(["one two three four five"], 5)
+
+
+@pytest.mark.parametrize("size", [300, 6000])
+def test_lessons_from_a_better_model(monkeypatch, size):
+    import core
+    import neural
+    taught, order = [], __import__("random").Random(3)
+    words = {"refund": ["money back", "refund me", "return the payment"], "login": ["cannot sign in", "password reset", "locked out"]}
+    rows = list({core.norm(f"{order.choice(words[y])} case {order.randrange(99999)} for {order.choice(['ann', 'bob', 'joe'])}"): y for y in list(words) * size}.items())[:size]
+
+    def train(some, labels, turn=0, turns=1):
+        taught.append((len(some), turn, turns))
+        return labels
+
+    monkeypatch.setattr(neural, "train", train)
+    monkeypatch.setattr(neural, "say", lambda text: None)
+    monkeypatch.setattr(neural, "odds", lambda labels, texts: [[float(y == ("refund" if {"money", "refund", "payment", "return", "back"} & set(x.split()) else "login")) for y in labels] for x in texts])
+    task, result = core.learn(None, rows, 0.95, "taught")
+    assert task["share"] > 0.8 and result["tested"] == (size if size < core.SMALL else size // 5)
+    assert [turn for _, turn, _ in taught] == ([0, 1, 2, 3] if size < core.SMALL else [0])
+    if size >= core.SMALL:
+        core.learn(None, rows, 0.95, "taught", teachers=[{"mark": core.mark_of(rows), "model": {"_net": ["login", "refund"]}}])
+        assert len(taught) == 1

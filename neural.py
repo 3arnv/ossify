@@ -116,12 +116,13 @@ def left(seconds):
     return f"about {math.ceil(seconds / 60)} min left" if seconds > 60 else "under a minute left"
 
 
-def train(rows, labels):
+def train(rows, labels, turn=0, turns=1):
     import torch
     torch.manual_seed(0)
     order = random.Random(0)
     source = pick([x for x, _ in rows])
-    say(f"training the small model on {len(rows):,} examples (the very first run also downloads a {'490' if source == OTHER else '130'} MB base model)")
+    if not turn:
+        say(f"training the small model on {len(rows):,} examples (the very first run also downloads a {'490' if source == OTHER else '130'} MB base model)")
     tokenizer, base = load(source)
     style = style_of(source)
     number = {y: i for i, y in enumerate(labels)}
@@ -135,9 +136,11 @@ def train(rows, labels):
         start.zero_grad()
         torch.nn.functional.cross_entropy(head(inputs), truth).backward()
         start.step()
-    opt = torch.optim.AdamW([{"params": base.parameters(), "lr": 2e-5}, {"params": head.parameters(), "lr": 2e-3}])
+    opt = torch.optim.AdamW([{"params": base.parameters(), "lr": 5e-5}, {"params": head.parameters(), "lr": 2e-3}])
     each = math.ceil(len(rows) / 32)
-    rounds = min(10, max(2, math.ceil(300 / each)))
+    rounds = min(10, max(3, math.ceil(300 / each)))
+    total = rounds * each
+    pace = torch.optim.lr_scheduler.LambdaLR(opt, lambda step: min(1, 10 * (step + 1) / total, max(0, 1 - step / total)))
     done, began, told = 0, time.time(), 0
     for _ in range(rounds):
         base.train()
@@ -147,13 +150,21 @@ def train(rows, labels):
             loss.backward()
             torch.nn.utils.clip_grad_norm_(base.parameters(), 1.0)
             opt.step()
+            pace.step()
             done += 1
             if done >= 10 and time.time() - told > 10:
                 told = time.time()
-                say(f"  {done / (rounds * each):.0%} trained, {left((told - began) / done * (rounds * each - done))}")
-    say("  100% trained, now testing it")
+                say(f"  {(turn + done / total) / turns:.0%} trained, {left((told - began) / done * (total * (turns - turn) - done))}")
+    if turn + 1 == turns:
+        say("  100% trained, now testing it")
     base.eval()
     return {"tokenizer": tokenizer, "base": base, "head": head.eval(), "seen": inputs, "length": length, "style": style, "plain": source, "shared": "base-" + hashlib.sha256(source.encode()).hexdigest()[:8]}
+
+
+def odds(net, texts):
+    import torch
+    with torch.inference_mode():
+        return net["head"](embed(net["tokenizer"], net["base"], texts, net["style"], net["length"])).softmax(1).tolist()
 
 
 def judge(net, jobs, labels, cut, least):

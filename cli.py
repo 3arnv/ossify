@@ -150,6 +150,7 @@ def options():
     p.add_argument("source", nargs="?", help="your examples (default: the ones from your last scan)")
     p.add_argument("--file", default="ossify.js", help="the file to write: .js, .mjs, .cjs, .ts or .py")
     p.add_argument("--target", type=share_of, default=0.95, help="how often it must match your AI, default 0.95")
+    p.add_argument("--quick", action="store_true", help="skip the lessons from the better model: done in seconds, answers fewer calls")
     p.add_argument("--fixes", help="a file of corrected examples, these always win")
     p.add_argument("--input-col", help="the column holding the message, if it is not found by itself")
     p.add_argument("--output-col", help="the column holding the AI's answer")
@@ -282,7 +283,7 @@ def main():
     args = options().parse_args(argv)
     try:
         import install
-        if args.command in ("scan", "build", "serve") and not os.environ.get("OSSIFY_CHILD") and install.ready() and not importlib.util.find_spec("torch"):
+        if (args.command in ("scan", "build", "serve") or args.command == "export" and not args.quick) and not os.environ.get("OSSIFY_CHILD") and install.ready() and not importlib.util.find_spec("torch"):
             command = [str(install.PYTHON), os.path.abspath(sys.argv[0]), *argv]
             env = {**os.environ, "OSSIFY_CHILD": "1"}
             if os.name != "nt":
@@ -314,7 +315,11 @@ def main():
                 raise SystemExit("name the file with your examples: python3 ossify.pyz export tickets.csv")
             if Path(args.file).suffix not in KINDS:
                 raise SystemExit("--file must end in " + ", ".join(KINDS))
-            export(source, args.file, args.target, args.fixes, {"input_col": args.input_col, "output_col": args.output_col})
+            import neural
+            kind = "taught" if not args.quick and neural.available() else "simple"
+            if kind == "simple" and not args.quick:
+                print("making the simple version. For one that answers more calls run this once, then export again: python3 ossify.pyz setup", file=sys.stderr)
+            export(source, args.file, args.target, args.fixes, {"input_col": args.input_col, "output_col": args.output_col}, kind=kind, folder=Path(source).parent)
         elif args.command == "label":
             from label import label
             label(args)

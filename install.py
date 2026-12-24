@@ -31,7 +31,7 @@ def install():
     if pip("torch", *(CPU if sys.platform == "linux" else [])) and pip("torch"):
         raise SystemExit(f"could not install torch for Python {sys.version_info[0]}.{sys.version_info[1]}. Check your internet, or try Python 3.12")
     print("80% downloading transformers", flush=True)
-    if pip("transformers", "safetensors"):
+    if pip("transformers", "safetensors", "numpy"):
         raise SystemExit("could not install transformers. Check your internet and run setup again")
     if subprocess.call([str(PYTHON), "-c", "import torch, transformers"]):
         raise SystemExit("the install finished but torch does not start on this computer")

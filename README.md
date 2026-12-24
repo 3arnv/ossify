@@ -21,7 +21,7 @@ python3 ossify.pyz setup
 python3 ossify.pyz tickets.csv
 ```
 
-`setup` installs the better model into its own folder (`~/.ossify`), so it does not touch your other Python programs. Without it a much weaker model is used. The first scan also downloads an open-source base model (BAAI/bge-small-en-v1.5, MIT license, about 130 MB) from Hugging Face. Without a graphics chip, training takes about 10 minutes for 10,000 examples.
+`setup` installs the better model into its own folder (`~/.ossify`), so it does not touch your other Python programs. Without it a much weaker model is used. The first scan also downloads an open-source base model (BAAI/bge-small-en-v1.5, MIT license, about 130 MB) from Hugging Face. Without a graphics chip, training takes about 10 minutes, for 1,000 examples or for 10,000. Under 5,000 examples it trains four times, so that every example gets tested while it is still new to it, and then learns from all of them.
 
 It reads CSV, Excel (.xlsx) and JSON: saved OpenAI or Claude calls, fine-tuning files, or any table with a message and an answer. If it cannot tell which columns to use, add `--input-col "Ticket Body" --output-col Category`.
 
@@ -78,7 +78,7 @@ If you cannot or do not want to run a server, get one code file instead:
 python3 ossify.pyz export tickets.csv
 ```
 
-This needs no `setup`. It writes `ossify.js`, which works in Node, Deno, browsers, and Supabase, Vercel or Cloudflare functions. Use `--file ossify.ts` for TypeScript, `ossify.py` for Python, or `ossify.cjs` for Node code that uses `require`. It has no dependencies and calls nothing.
+If you ran `setup`, the better model first teaches the file: it rewords your examples thousands of ways and shows the file the answers. That takes about 10 minutes and the file answers more calls. Without `setup`, or with `--quick`, it is done in about a minute. It writes `ossify.js`, which works in Node, Deno, browsers, and Supabase, Vercel or Cloudflare functions. Use `--file ossify.ts` for TypeScript, `ossify.py` for Python, or `ossify.cjs` for Node code that uses `require`. It has no dependencies and calls nothing. The file is about 50 KB for a small task and 2 MB for one with 77 categories.
 
 ```js
 import { sort } from "./ossify.js";
@@ -94,7 +94,7 @@ label = sort(message, lambda: ask_my_ai(message), shadow=True)
 
 Give `sort` the same text your examples have in their `input` column. While `shadow` is on, your AI still answers everything and each comparison prints `ossify match` or `ossify MISMATCH`. Remove `shadow` to go live: `sort` then answers when it is sure, asks your AI when it is not, and still double-checks 1 in 20 (`checkEvery`). If your examples have more than one prompt, pick one with `{ task: 2 }`; `export` prints the numbers.
 
-It uses the simpler small model, so it answers fewer calls than the full version. On public test messages it had never seen:
+It answers fewer calls than the full version, most of all when you have few examples. On public test messages it had never seen:
 
 | Data | Examples | Answered | Matched |
 | --- | --- | --- | --- |
@@ -148,6 +148,7 @@ Run `python3 ossify.pyz serve`, point your app at it, and calls are saved to `lo
 - A message unlike anything in your examples goes to the big AI. A few off-topic ones can still slip through.
 - The one-file version was tested in English and 10 more languages: Spanish, French, German, Portuguese, Hindi, Arabic, Thai, Japanese, Chinese and Korean. It matched 96 to 98% of the time and answered 58 to 81% of messages. The full version picks an English or a multilingual model by itself. We have tested that one in English and Spanish. Set `OSSIFY_MODEL` to use another model.
 - It does not use a graphics chip.
+- The list of word meanings behind the one-file version is English. Other languages work, but gain less from it.
 - Your app now depends on Ossify running. On a server, start it with something that restarts it, such as systemd or Docker.
 
 ## From source
@@ -158,3 +159,7 @@ python3 cli.py demo.jsonl
 python3 -m pytest tests
 python3 pack.py
 ```
+
+## Built on
+
+[BAAI/bge](https://huggingface.co/BAAI/bge-small-en-v1.5) and [multilingual-e5](https://huggingface.co/intfloat/multilingual-e5-small) are the small models. The word meanings in `meaning.bin` come from [potion-base-8M](https://huggingface.co/minishlab/potion-base-8M) by Minish Lab and bge-base. All four are open models their makers publish under the MIT license.
