@@ -566,7 +566,7 @@ def test_rules_file_is_read_as_data(built, tmp_path):
 
 @pytest.mark.parametrize("args", [["missing.csv"], ["serve", "--upstream", "openai.com"], ["x.csv", "--target", "0"], ["serve", "--price-in", "1"], ["shrink", "missing.txt"]])
 def test_mistakes_get_plain_messages(tmp_path, args):
-    done = subprocess.run([*CLI, *args], cwd=tmp_path, capture_output=True, text=True)
+    done = subprocess.run([*CLI, *args], cwd=tmp_path, capture_output=True, encoding="utf-8")
     assert done.returncode and "Traceback" not in done.stderr
 
 
@@ -574,7 +574,7 @@ def test_browser_app(tmp_path):
     import re
     import time
     env = {**os.environ, "OSSIFY_NO_BROWSER": "1", "OSSIFY_WORK": str(tmp_path / "w"), "OSSIFY_HOME": str(tmp_path / "h")}
-    process = subprocess.Popen([*CLI], env=env, stdout=subprocess.PIPE, text=True)
+    process = subprocess.Popen([*CLI], env=env, stdout=subprocess.PIPE, encoding="utf-8")
     try:
         for line in process.stdout:
             seen = re.search(r"(http://127\.0\.0\.1:\d+)/#(\S+)", line)
@@ -880,7 +880,7 @@ def test_label_makes_examples_and_resumes(tmp_path, upstream):
     Fake.reply = staticmethod(label_reply)
     (tmp_path / "list.txt").write_text("".join(r["input"] + "\n" for r in demo_rows()[:90]))
     run_it = lambda **env: subprocess.run([*CLI, "label", "list.txt", "--prompt", SYSTEM, "--model", "m", "--upstream", upstream],
-                                          cwd=tmp_path, capture_output=True, text=True, env={**os.environ, **env})
+                                          cwd=tmp_path, capture_output=True, encoding="utf-8", env={**os.environ, **env})
     assert "OPENAI_API_KEY" in run_it(OPENAI_API_KEY="").stderr
     assert run_it(OPENAI_API_KEY="k").returncode == 0
     count = Fake.hits

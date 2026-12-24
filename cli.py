@@ -278,7 +278,7 @@ def learn(args):
 def main():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(errors="replace")
+            stream.reconfigure(errors="replace", **({} if stream.isatty() else {"encoding": "utf-8"}))
     install.trust()
     argv = sys.argv[1:] or ["app"]
     if argv[0] not in COMMANDS and argv[0] not in ("-h", "--help", "--version"):
