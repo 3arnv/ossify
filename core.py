@@ -342,8 +342,8 @@ def unfit(rows):
     labels = {y for _, y in rows}
     if len(labels) < 2:
         return "every answer is the same, so there is nothing to sort"
-    if len(labels) > max(30, len(rows) // 20):
-        return "too many different answers, this only works for sorting into categories"
+    if len(labels) > max(30, len(rows) // 8):
+        return "too many different answers for this many examples. It sorts messages into categories, and needs about 8 examples of each"
 
 
 def floor_of(tops, part=20):

@@ -21,7 +21,7 @@ python3 ossify.pyz setup
 python3 ossify.pyz tickets.csv
 ```
 
-`setup` installs the better model into its own folder (`~/.ossify`), so it does not touch your other Python programs. Without it a much weaker model is used. The first scan also downloads an open-source base model (BAAI/bge-small-en-v1.5, MIT license, about 130 MB) from Hugging Face. Without a graphics chip, training takes about 10 minutes, for 1,000 examples or for 10,000. Under 5,000 examples it trains four times, so that every example gets tested while it is still new to it, and then learns from all of them.
+`setup` installs the better model into its own folder (`~/.ossify`), so it does not touch your other Python programs. Without it a much weaker model is used. The first scan also downloads an open-source base model (BAAI/bge-small-en-v1.5, MIT license, about 130 MB) from Hugging Face. Without a graphics chip, training takes about 10 to 15 minutes, for 1,000 examples or for 10,000. Under 5,000 examples it trains four times, so that every example gets tested while it is still new to it, and then learns from all of them.
 
 It reads CSV, Excel (.xlsx) and JSON: saved OpenAI or Claude calls, fine-tuning files, or any table with a message and an answer. If it cannot tell which columns to use, add `--input-col "Ticket Body" --output-col Category`.
 
@@ -78,7 +78,7 @@ If you cannot or do not want to run a server, get one code file instead:
 python3 ossify.pyz export tickets.csv
 ```
 
-If you ran `setup`, the better model first teaches the file: it rewords your examples thousands of ways and shows the file the answers. That takes about 10 minutes and the file answers more calls. Without `setup`, or with `--quick`, it is done in about a minute. It writes `ossify.js`, which works in Node, Deno, browsers, and Supabase, Vercel or Cloudflare functions. Use `--file ossify.ts` for TypeScript, `ossify.py` for Python, or `ossify.cjs` for Node code that uses `require`. It has no dependencies and calls nothing. The file is about 50 KB for a small task and 2 MB for one with 77 categories.
+If you ran `setup`, the better model first teaches the file: it rewords your examples thousands of ways and shows the file the answers. That takes about 10 to 15 minutes and the file answers more calls. Without `setup`, or with `--quick`, it is done in about a minute. It writes `ossify.js`, which works in Node, Deno, browsers, and Supabase, Vercel or Cloudflare functions. Use `--file ossify.ts` for TypeScript, `ossify.py` for Python, or `ossify.cjs` for Node code that uses `require`. It has no dependencies and calls nothing. The file is about 50 KB for a small task and 2 MB for one with 77 categories.
 
 ```js
 import { sort } from "./ossify.js";
@@ -98,14 +98,16 @@ It answers fewer calls than the full version, most of all when you have few exam
 
 | Data | Examples | Answered | Matched |
 | --- | --- | --- | --- |
-| Bank support, 77 answers | 10,000 | 86% | 96% |
-| Assistant requests, 150 answers | 18,000 | 89% | 96% |
-| Voice commands, 18 answers | 11,500 | 75% | 97% |
-| Voice commands, 18 answers | 1,500 | 53% | 96% |
-| Voice commands, 4 answers | 1,000 | 66% | 99% |
-| Voice commands, 4 answers | 300 | 46% | 99% |
+| Bank support, 77 answers | 10,000 | 90% | 96% |
+| Assistant requests, 150 answers | 18,000 | 91% | 97% |
+| Voice commands, 18 answers | 11,500 | 81% | 96% |
+| Voice commands, 18 answers | 1,500 | 67% | 96% |
+| Voice commands, 4 answers | 1,000 | 80% | 99.7% |
+| Voice commands, 4 answers | 300 | 66% | 99.8% |
 
-It is easier to fool than the full version. In our tests up to 4% of messages that had nothing to do with the task still got an answer, and 12% of trick questions written to sound close to the task did. If your categories include a catch-all such as `general`, off-topic messages often land there: with two of those, 14% got an answer. If its answers start to differ from your AI, that task switches itself off and comes back once they match again. Save your AI's answers with `onAI` and export again to teach it more. The file holds single words and short phrases from your examples, but no whole messages.
+Those are with `setup` done. Without it, the 1,500-example set gets 53% and the 300-example set 46%.
+
+It is easier to fool than the full version. In our tests up to 4% of messages that had nothing to do with the task still got an answer, and 12% of trick questions written to sound close to the task did. If your categories include a catch-all such as `general`, off-topic messages often land there: with two of those, 17% got an answer. If its answers start to differ from your AI, that task switches itself off and comes back once they match again. Save your AI's answers with `onAI` and export again to teach it more. The file holds single words and short phrases from your examples, but no whole messages.
 
 ## No saved examples?
 
@@ -146,7 +148,7 @@ Run `python3 ossify.pyz serve`, point your app at it, and calls are saved to `lo
 - It only takes over calls that pick one answer from a fixed set. Calls where the AI writes text stay on the big AI.
 - "Matched" means it agreed with your AI, not that your AI was right.
 - A message unlike anything in your examples goes to the big AI. A few off-topic ones can still slip through.
-- The one-file version was tested in English and 10 more languages: Spanish, French, German, Portuguese, Hindi, Arabic, Thai, Japanese, Chinese and Korean. It matched 96 to 98% of the time and answered 58 to 81% of messages. The full version picks an English or a multilingual model by itself. We have tested that one in English and Spanish. Set `OSSIFY_MODEL` to use another model.
+- The one-file version was tested in English and 10 more languages: Spanish, French, German, Portuguese, Hindi, Arabic, Thai, Japanese, Chinese and Korean. It matched 96 to 98% of the time and answered 58 to 83% of messages. The full version picks an English or a multilingual model by itself. We have tested that one in English and Spanish. Set `OSSIFY_MODEL` to use another model.
 - It does not use a graphics chip.
 - The list of word meanings behind the one-file version is English. Other languages work, but gain less from it.
 - Your app now depends on Ossify running. On a server, start it with something that restarts it, such as systemd or Docker.

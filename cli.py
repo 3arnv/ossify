@@ -283,7 +283,8 @@ def main():
     args = options().parse_args(argv)
     try:
         import install
-        if (args.command in ("scan", "build", "serve") or args.command == "export" and not args.quick) and not os.environ.get("OSSIFY_CHILD") and install.ready() and not importlib.util.find_spec("torch"):
+        needs = {"scan": "torch", "build": "torch", "serve": "torch", "export": "numpy" if getattr(args, "quick", False) else "torch"}.get(args.command)
+        if needs and not os.environ.get("OSSIFY_CHILD") and install.ready() and not importlib.util.find_spec(needs):
             command = [str(install.PYTHON), os.path.abspath(sys.argv[0]), *argv]
             env = {**os.environ, "OSSIFY_CHILD": "1"}
             if os.name != "nt":

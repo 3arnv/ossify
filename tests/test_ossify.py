@@ -939,3 +939,9 @@ def test_lessons_from_a_better_model(monkeypatch, size):
     if size >= core.SMALL:
         core.learn(None, rows, 0.95, "taught", teachers=[{"mark": core.mark_of(rows), "model": {"_net": ["login", "refund"]}}])
         assert len(taught) == 1
+
+
+def test_many_categories_are_fine_with_enough_examples():
+    from core import unfit
+    assert unfit([(f"message {i}", f"kind {i % 77}") for i in range(900)]) is None
+    assert "too many" in unfit([(f"message {i}", f"reply {i % 300}") for i in range(900)])
