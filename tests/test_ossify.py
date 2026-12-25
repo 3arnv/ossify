@@ -601,6 +601,7 @@ def test_browser_app(tmp_path):
             time.sleep(0.5)
         assert state["code"] == 0 and state["summary"]["share"] > 0.3
         assert state["summary"]["saved"] is None
+        assert 0 < state["summary"]["cut"] < state["summary"]["share"]
         post(url, "/export", {"kind": ".py"}, token)
         for _ in range(600):
             state = json.loads(post(url, "/progress", {}, token)[0])

@@ -43,7 +43,7 @@ def page(results, skipped, share, args, note):
 
 def report(results, skipped, args):
     lines = []
-    free = total = right = answered = spend = 0
+    free = total = right = answered = spend = bill = 0
     priced = args.price_in is not None and args.price_out is not None
     for number, result in enumerate(results, 1):
         stats, tested = result["stats"], result["tested"]
@@ -63,14 +63,17 @@ def report(results, skipped, args):
         cost = (result["sizes"][0] * args.price_in + result["sizes"][1] * args.price_out) / 4e6 if priced else args.cost
         free += kept
         spend += kept * cost
+        bill += result["examples"] * cost
         total += result["examples"]
+    tried = total
     for count, reason in skipped:
         lines.append(f"left on the big AI: {count:,} examples ({reason})")
         total += count
     share = free / total
     saved = spend / total * args.calls * (1 - 1 / CHECK)
+    cut = spend / bill * tried / total * (1 - 1 / CHECK) if bill else 0
     basis = f"your prices of ${args.price_in:g} in and ${args.price_out:g} out per million tokens" if priced else f"{dollars(args.cost)} a call"
-    note = f"Estimated saving: {dollars(saved)} a month at {args.calls:,} calls and {basis}, after the 1 in {CHECK} calls it double-checks."
+    note = f"Estimated saving: {cut:.0%} of what you pay for these calls, or {dollars(saved)} a month at {args.calls:,} calls and {basis}, after the 1 in {CHECK} calls it double-checks."
     if args.guess:
         note += " The call count and price are examples, not yours: set --calls, --price-in and --price-out for a real number."
     lines += [f"calls kept off the big AI: {share:.0%}", note[0].lower() + note[1:]]
@@ -82,7 +85,7 @@ def report(results, skipped, args):
         print("saved ossify_report.txt and ossify_report.html (numbers and category names only, none of your messages)")
     except OSError as e:
         print(f"could not save the report here: {e}", file=sys.stderr)
-    return {"share": share, "saved": None if args.guess else saved, "matched": right / answered if answered else None, "tested": sum(r["tested"] for r in results)}
+    return {"share": share, "cut": cut, "saved": None if args.guess else saved, "matched": right / answered if answered else None, "tested": sum(r["tested"] for r in results)}
 
 
 def choose(model):
