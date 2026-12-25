@@ -1195,3 +1195,21 @@ def test_a_fix_in_the_code_file_is_never_overruled(tmp_path, kind):
         code = f"import {{sort}} from './o.mjs';const s=new Set();for(let i=0;i<60;i++)s.add(await sort({text},async()=>'other',{{checkEvery:1,onCheck:()=>{{}}}}));console.log([...s],await sort({text},async()=>'other',{{shadow:true,onCheck:()=>{{}}}}))"
         said = subprocess.check_output([NODE, "--input-type=module", "-e", code], cwd=tmp_path, text=True)
     assert fixed in said.split("}" if kind == ".py" else "]")[0] and "other" not in said.split("}" if kind == ".py" else "]")[0] and said.strip().endswith("other")
+
+
+def test_damaged_excel_files_get_a_plain_message(tmp_path):
+    import random
+    import zipfile
+    sheet = '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' + "".join(f'<row><c t="s"><v>{i}</v></c><c t="s"><v>0</v></c></row>' for i in range(80)) + "</sheetData></worksheet>"
+    whole = tmp_path / "a.xlsx"
+    with zipfile.ZipFile(whole, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/worksheets/sheet1.xml", sheet)
+    data, order = whole.read_bytes(), random.Random(3)
+    for path in [whole] + [tmp_path / "b.xlsx"] * 400:
+        if path != whole:
+            broken = bytearray(data)
+            for _ in range(order.choice((1, 4, 30))):
+                broken[order.randrange(len(broken))] = order.randrange(256)
+            path.write_bytes(broken)
+        with pytest.raises(SystemExit):
+            read(path)

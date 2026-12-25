@@ -134,6 +134,8 @@ class Desk:
 
 def make_handler(desk, token, home):
     class Handler(BaseHTTPRequestHandler):
+        server_version, sys_version = "Ossify", ""
+
         def log_message(self, *args):
             pass
 

@@ -502,7 +502,7 @@ def is_json(text):
 
 def make_handler(state):
     class Handler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
+        protocol_version, server_version, sys_version = "HTTP/1.1", "Ossify", ""
         disable_nagle_algorithm = True
         timeout = 900
 

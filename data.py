@@ -5,6 +5,7 @@ import json
 import re
 import sys
 import zipfile
+import zlib
 from collections import Counter
 from pathlib import Path
 from xml.etree import ElementTree
@@ -187,17 +188,14 @@ def from_chat(record):
     return system, found[1], output, found[2]
 
 
-def excel(path):
-    try:
-        with zipfile.ZipFile(path) as z:
-            names = z.namelist()
-            shared = []
-            if "xl/sharedStrings.xml" in names:
-                shared = ["".join(t.text or "" for part in item if part.tag != SHEET + "rPh" for t in part.iter(SHEET + "t")) for item in ElementTree.fromstring(z.read("xl/sharedStrings.xml"))]
-            sheets = sorted((n for n in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)), key=lambda n: int(re.findall(r"\d+", n)[0]))
-            root = ElementTree.fromstring(z.read(sheets[0]))
-    except (zipfile.BadZipFile, IndexError, KeyError, ElementTree.ParseError):
-        raise SystemExit("could not open that Excel file; save it as CSV and try again")
+def cells_of(path):
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            shared = ["".join(t.text or "" for part in item if part.tag != SHEET + "rPh" for t in part.iter(SHEET + "t")) for item in ElementTree.fromstring(z.read("xl/sharedStrings.xml"))]
+        sheets = sorted((n for n in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n)), key=lambda n: int(re.findall(r"\d+", n)[0]))
+        root = ElementTree.fromstring(z.read(sheets[0]))
     for row in root.iter(SHEET + "row"):
         cells = {}
         for place, cell in enumerate(row.iter(SHEET + "c")):
@@ -207,12 +205,23 @@ def excel(path):
                 for letter in letters[0]:
                     place = place * 26 + ord(letter) - 64
                 place -= 1
+            if place >= 16384:
+                raise ValueError("too many columns")
             value = cell.find(SHEET + "v")
             if cell.get("t") == "inlineStr":
                 cells[place] = "".join(t.text or "" for t in cell.iter(SHEET + "t"))
             elif value is not None and value.text is not None:
                 cells[place] = shared[int(value.text)] if cell.get("t") == "s" else value.text
         yield [cells.get(i, "") for i in range(max(cells) + 1)] if cells else []
+
+
+def excel(path):
+    try:
+        yield from cells_of(path)
+    except PermissionError:
+        raise
+    except (zipfile.BadZipFile, zlib.error, ElementTree.ParseError, OSError, EOFError, LookupError, ValueError, RuntimeError, MemoryError):
+        raise SystemExit("could not open that Excel file; save it as CSV and try again")
 
 
 def table(path, text):
@@ -290,6 +299,10 @@ def read(path, input_col=None, output_col=None, default=None, say=None):
     path = Path(path)
     if not path.is_file():
         raise SystemExit(f"cannot find the file {path}")
+    try:
+        path.open("rb").close()
+    except OSError as e:
+        raise SystemExit(f"could not open {path}: {e.strerror}. If it is open in Excel or another program, close it there and try again")
     rows, skipped, chats = [], Counter(), Counter()
     for system, text, output, *turns in records(path, input_col, output_col, say):
         if system == "skip" and output is None:
