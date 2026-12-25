@@ -1213,3 +1213,9 @@ def test_damaged_excel_files_get_a_plain_message(tmp_path):
             path.write_bytes(broken)
         with pytest.raises(SystemExit):
             read(path)
+
+
+def test_the_app_shows_no_screen_before_it_knows_which(tmp_path):
+    page = (Path(__file__).resolve().parents[1] / "app.html").read_text(encoding="utf-8")
+    import re
+    assert [m[1] for m in re.finditer(r'<section id="(s\w)"((?: class="card")?)( hidden)?>', page) if not m[3]] == ["sx"]
