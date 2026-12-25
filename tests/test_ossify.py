@@ -970,4 +970,228 @@ def test_license_is_shown_once(tmp_path):
     assert "FREE USE LICENSE" in go("license").stdout and go("license", "--third-party").stdout.strip()
     assert "you agree to its license" in go("demo").stderr
     assert "license" not in go("demo").stderr
-    assert "0.6.0" in go("--version").stdout
+    assert "0.7.0" in go("--version").stdout
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("code", [429, 503, 0])
+def test_a_provider_outage_never_loses_a_known_answer(built, tmp_path, upstream, code, stream):
+    state = State(built[0], upstream, None, check_every=2)
+    url = run(serve(state, 0))
+    texts = [r["input"] for r in demo_rows()[:60]]
+    known = [t for t in texts if state.decide(built[0]["tasks"][0], t)[0]]
+    assert len(known) > 20
+    if code:
+        Fake.do_POST, before = lambda self: (self.rfile.read(int(self.headers["Content-Length"])), self.send_response(code), self.send_header("Content-Length", "2"), self.end_headers(), self.wfile.write(b"{}")), Fake.do_POST
+    else:
+        state.upstream, before = "http://127.0.0.1:9", Fake.do_POST
+    try:
+        for text in known:
+            data, headers = post(url, "/v1/chat/completions", {**chat(SYSTEM, text), "stream": stream})
+            assert headers["X-Ossify-Tier"] in ("code", "model") and data
+        with pytest.raises(urllib.error.HTTPError) as e:
+            ask(url, "zzz qqq vvv")
+        assert e.value.code == (code or 502)
+    finally:
+        Fake.do_POST = before
+    assert state.report()["checks_missed"] == len(known) // 2
+    assert not state.disabled
+
+
+def test_a_wrong_key_is_still_reported(built, tmp_path, upstream):
+    state = State(built[0], upstream, None, check_every=2)
+    url, codes = run(serve(state, 0)), set()
+    Fake.code = 401
+    for r in demo_rows()[:40]:
+        try:
+            ask(url, r["input"])
+        except urllib.error.HTTPError as e:
+            codes.add(e.code)
+    assert codes == {401} and not state.unchecked
+
+
+def test_repeat_memory_has_a_limit(built):
+    state = State(built[0], None, None, cache=True)
+    for i in range(1200):
+        state.remember(str(i % 1100), b"x" * 150000, [])
+    assert state.held == sum(len(v[0]) for v in state.memo.values()) <= 100_000_000
+    assert state.recalled("99") and not state.recalled("200")
+
+
+def test_private_details_are_hidden():
+    from data import hide
+    for text, wanted in (("write to jo.smith+x@mail.example.co.uk now", "write to [hidden_email] now"),
+                         ("card 4111 1111 1111 1111 please", "card [hidden_card] please"), ("card 4111-1111-1111-1111.", "card [hidden_card]."),
+                         ("call (425) 555-0134 or +1 425-555-0134", "call [hidden_phone] or [hidden_phone]"), ("+44 20 7946 0958", "[hidden_phone]"), ("ring 4255550134", "ring [hidden_phone]"),
+                         ("my number is 123-45-6789", "my number is [hidden_id]"), ("to DE89 3704 0044 0532 0130 00 today", "to [hidden_iban] today"), ("GB29NWBK60161331926819", "[hidden_iban]")):
+        assert hide(text) == wanted
+        assert hide(wanted) == wanted
+    for text in ("order 48213 on 2026-12-25 at 10:30", "I paid $1,200.50 twice", "version 1.2.3 on 12/25/2026", "room 12 34", "a @ b", "4111 1111 1111 1112", "sku AB12 CD", "from 100-200 to 300"):
+        assert hide(text) == text
+    import time
+    for bad in ("a" * 300000, "1" * 300000, "1 " * 150000, "a.a-" * 80000, "AB12" * 80000, "+1 (" * 80000, "@a." * 80000):
+        began = time.time()
+        hide(bad)
+        assert time.time() - began < 3, bad[:8]
+
+
+def test_saved_calls_hide_private_details(built, tmp_path, upstream):
+    text = "zzz qqq jo@example.com 4111 1111 1111 1111"
+    for hiding in (True, False):
+        log = tmp_path / f"{hiding}.jsonl"
+        url = run(serve(State(built[0], upstream, log, hiding=hiding), 0))
+        ask(url, text)
+        ask(url, text, "Sort mail for boss@example.com into groups")
+        saved = log.read_text()
+        assert ("jo@example.com" in saved, "4111" in saved, "boss@example.com" in saved) == (not hiding,) * 3
+        assert Fake.seen["messages"][1]["content"] == text
+
+
+def fixing(url, body, headers=None):
+    try:
+        return json.loads(post(url, "/dashboard/fix", body, {"X-Ossify-Fix": "1", **(headers or {})})[0])
+    except urllib.error.HTTPError as e:
+        return e.code
+
+
+def look(url, headers=None):
+    with urllib.request.urlopen(urllib.request.Request(url + "/dashboard/misses", headers=headers or {})) as r:
+        return json.load(r)
+
+
+def test_a_clicked_fix_wins_for_good(built, tmp_path, upstream):
+    log, fixes = tmp_path / "log.jsonl", tmp_path / "out" / "clicked-fixes.jsonl"
+    make = lambda: State(built[0], upstream, log, check_every=2, fixes=fixes)
+    state = make()
+    url = run(serve(state, 0))
+    Fake.reply = "Shipping"
+    texts = [r["input"] for r in demo_rows()[:12]]
+    for _ in range(2):
+        for t in texts:
+            ask(url, t)
+    seen = look(url)
+    assert seen["saving"] and seen["misses"] and "Shipping" not in seen["tasks"][0]["labels"]
+    one, two = seen["misses"][:2]
+    assert fixing(url, {"id": one["id"], "output": "made up"}) == 400
+    assert fixing(url, {"id": "nope", "output": one["ossify"]}) == 400
+    assert fixing(url, {"id": one["id"], "output": one["ossify"]}) == {"ok": True}
+    assert fixing(url, {"id": two["id"], "output": "shipping"}) == {"ok": True}
+    assert (fixes.stat().st_mode & 0o777) == 0o600 or os.name == "nt"
+    again = make()
+    for place in (url, run(serve(again, 0))):
+        assert {m["id"] for m in look(place)["misses"]}.isdisjoint({one["id"], two["id"]})
+        before = Fake.hits
+        for _ in range(6):
+            assert ask(place, one["input"]) == (one["ossify"], "code")
+            assert ask(place, two["input"]) == ("Shipping", "code")
+        assert Fake.hits == before
+    assert fixing(url, {"id": two["id"], "output": None}) == {"ok": True}
+    assert [f["id"] for f in look(url)["fixes"]] == [one["id"]]
+    assert make().decide(built[0]["tasks"][0], two["input"])[0] != "Shipping"
+
+
+def test_clicked_fixes_survive_a_new_scan(tmp_path):
+    from core import CLICKED, clicked, fix_files
+    rows = demo_rows()[:600]
+    (tmp_path / "a.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = tmp_path / "out"
+    out.mkdir()
+    assert fix_files(None, out) is None
+    wrong = next(y for y in {r["output"] for r in rows} if canon(y) != canon(rows[0]["output"]))
+    (out / CLICKED).write_text("".join(json.dumps(r) + "\n" for r in ({"system": stamp(SYSTEM), "input": rows[0]["input"], "output": wrong}, {"system": "another task", "input": "hello", "output": "x"}, {"system": stamp(SYSTEM), "input": rows[1]["input"], "output": None})) + "broken\n")
+    assert len(clicked(out / CLICKED)) == 3
+    bundle, _, skipped = build(tmp_path / "a.jsonl", fixes=fix_files(None, out))
+    save(bundle, out)
+    assert not skipped and answer(restore(out)["tasks"][0], rows[0]["input"]) == (wrong, "code")
+
+
+def test_messages_on_the_dashboard_are_protected(built, tmp_path, upstream):
+    url = run(serve(State(built[0], upstream, tmp_path / "log.jsonl", fixes=tmp_path / "f.jsonl"), 0))
+    good = {"id": "x", "output": None}
+    for headers in ({"Host": "evil.example"}, {"X-Ossify-Fix": "0"}):
+        assert fixing(url, good, headers) in (400, 403)
+    with pytest.raises(urllib.error.HTTPError) as e:
+        look(url, {"Host": "evil.example"})
+    assert e.value.code == 403
+    before = Fake.hits
+    for method in ("OPTIONS", "PUT", "DELETE"):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(urllib.request.Request(url + "/dashboard/fix", method=method))
+        assert e.value.code == 404
+    assert Fake.hits == before
+    wide = serve(State(built[0], upstream, tmp_path / "log.jsonl", fixes=tmp_path / "f.jsonl"), 0, "0.0.0.0")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        look(run(wide))
+    assert e.value.code == 403
+    locked = run(serve(State(built[0], upstream, tmp_path / "log.jsonl", fixes=tmp_path / "f.jsonl", key="k" * 20), 0, "0.0.0.0"))
+    with pytest.raises(urllib.error.HTTPError):
+        look(locked)
+    assert look(locked, {"X-Ossify-Key": "k" * 20})["saving"]
+
+
+def test_alerts_when_a_task_switches(built, tmp_path, upstream):
+    import time
+    got = []
+
+    class Hook(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            got.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    hook = run(ThreadingHTTPServer(("127.0.0.1", 0), Hook))
+    state = State(built[0], upstream, None, check_every=2, alert=hook + "/x")
+    key = next(iter(state.tasks))
+    for same in [False] * 8 + [True] * 60:
+        state.compare(key, same)
+    for _ in range(50):
+        if len(got) == 2:
+            break
+        time.sleep(0.1)
+    assert sorted(g["event"] for g in got) == ["switched_off", "switched_on"] and all(g["text"].startswith("Ossify: ") for g in got)
+    quiet = State(built[0], upstream, None, alert="http://127.0.0.1:9/x")
+    quiet.tell("switched_off", "test")
+
+
+def test_stored_prompts_and_gemini_spellings_are_told_apart():
+    import formats
+    key = lambda form, body: formats.understand(form, body)
+    one, two = ({"input": "hello there", "prompt": {"id": x}} for x in ("pmpt_a", "pmpt_b"))
+    assert key(formats.Responses, one)[0] != key(formats.Responses, two)[0]
+    turn = [{"role": "user", "parts": [{"text": "hello there"}]}]
+    assert key(formats.Gemini, {"contents": turn, "cached_content": "x"}) is None
+    assert key(formats.Gemini, {"contents": turn, "generation_config": {"candidate_count": 2}}) is None
+    snake = {"contents": turn, "generation_config": {"response_mime_type": "application/json", "response_schema": {"type": "OBJECT"}}}
+    other = {"contents": turn, "generationConfig": {"responseMimeType": "application/json", "responseSchema": {"type": "OBJECT"}}}
+    assert formats.Gemini.json_mode(snake) and key(formats.Gemini, snake) == key(formats.Gemini, other)
+
+
+def test_old_clicked_fixes_do_not_leak_into_another_file(tmp_path):
+    from core import CLICKED, fix_files
+    rows = demo_rows()[:400]
+    write_csv(tmp_path / "a.csv", rows)
+    (tmp_path / CLICKED).write_text(json.dumps({"system": None, "input": "an old message", "output": "fraud risk"}) + "\n")
+    bundle, _, _ = build(tmp_path / "a.csv", fixes=fix_files(None, tmp_path))
+    assert "fraud risk" not in bundle["tasks"][0]["model"]["labels"] and not bundle["tasks"][0]["fixed"]
+
+
+@pytest.mark.parametrize("kind", [".py", pytest.param(".mjs", marks=pytest.mark.skipif(not NODE, reason="needs node"))])
+def test_a_fix_in_the_code_file_is_never_overruled(tmp_path, kind):
+    from export import export
+    rows = demo_rows()[:400]
+    write_csv(tmp_path / "a.csv", rows)
+    fixed = next(r["output"] for r in rows if r["output"] != rows[0]["output"])
+    write_csv(tmp_path / "f.csv", [{"input": rows[0]["input"], "output": fixed}])
+    export(tmp_path / "a.csv", tmp_path / f"o{kind}", 0.95, tmp_path / "f.csv", {}, say=lambda t: None, folder=tmp_path)
+    text = json.dumps(rows[0]["input"])
+    if kind == ".py":
+        code = f"import o\nprint({{o.sort({text}, lambda: 'other', check_every=1, on_check=lambda c: None) for _ in range(60)}}, o.sort({text}, lambda: 'other', shadow=True, on_check=lambda c: None))"
+        said = subprocess.check_output([sys.executable, "-c", code], cwd=tmp_path, text=True)
+    else:
+        code = f"import {{sort}} from './o.mjs';const s=new Set();for(let i=0;i<60;i++)s.add(await sort({text},async()=>'other',{{checkEvery:1,onCheck:()=>{{}}}}));console.log([...s],await sort({text},async()=>'other',{{shadow:true,onCheck:()=>{{}}}}))"
+        said = subprocess.check_output([NODE, "--input-type=module", "-e", code], cwd=tmp_path, text=True)
+    assert fixed in said.split("}" if kind == ".py" else "]")[0] and "other" not in said.split("}" if kind == ".py" else "]")[0] and said.strip().endswith("other")

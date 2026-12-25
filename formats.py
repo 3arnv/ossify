@@ -2,9 +2,9 @@ import json
 import time
 import uuid
 
-from data import flat, said, shape, single
+from data import flat, gemini, said, shape, single
 
-BLOCKED = ("functions", "logprobs", "top_logprobs", "audio", "web_search_options", "previous_response_id", "conversation", "background", "mcp_servers", "cachedContent")
+BLOCKED = ("functions", "logprobs", "top_logprobs", "audio", "web_search_options", "previous_response_id", "conversation", "background", "mcp_servers", "cachedContent", "cached_content")
 
 
 def new(prefix):
@@ -246,7 +246,7 @@ class Gemini:
         def words(turn):
             parts = turn["parts"] if isinstance(turn["parts"], list) else [turn["parts"]]
             return "".join(p["text"] for p in parts) if all(set(p) == {"text"} for p in parts) else None
-        system, settings = body.get("systemInstruction") or body.get("system_instruction"), body.get("generationConfig") or {}
+        system, settings = body.get("systemInstruction") or body.get("system_instruction"), gemini(body)
         if (settings.get("candidateCount") or 1) != 1 or settings.get("responseModalities") not in (None, ["TEXT"]) or settings.get("responseLogprobs"):
             return None
         turns = [{"role": "assistant" if t.get("role") == "model" else t.get("role") or "user", "content": words(t)} for t in body["contents"]]
@@ -258,7 +258,7 @@ class Gemini:
 
     @staticmethod
     def json_mode(body):
-        return (body.get("generationConfig") or {}).get("responseMimeType", "text/plain") != "text/plain"
+        return (gemini(body).get("responseMimeType") or "text/plain") != "text/plain"
 
     @staticmethod
     def read(data):

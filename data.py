@@ -16,6 +16,23 @@ NOT_TEXT = {"id", "ids", "date", "time", "at", "count", "number", "url", "status
 SHEET = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 
 
+PRIVATE = re.compile(
+    r"(?P<email>[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4})"
+    r"|(?P<iban>\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){3,7}(?: ?[A-Z0-9]{1,3})?\b)"
+    r"|(?P<card>(?<![\w-])\d(?:[ -]?\d){12,18}(?![\w-]))"
+    r"|(?P<id>(?<![\w-])\d{3}-\d{2}-\d{4}(?![\w-]))"
+    r"|(?P<phone>(?<![\w-])(?:\+\d{1,3}[ .-]?)?(?:\(\d{2,5}\)[ .-]?|\d{2,5}[ .-])\d{3,4}[ .-]?\d{3,4}(?![\w-])|\+\d{8,15}(?!\w)|(?<![\w-])\d{10,12}(?![\w-]))")
+
+
+def real_card(text):
+    digits = [int(d) for d in text if d.isdigit()][::-1]
+    return (sum(digits[::2]) + sum(sum(divmod(2 * d, 10)) for d in digits[1::2])) % 10 == 0
+
+
+def hide(text):
+    return PRIVATE.sub(lambda m: m[0] if m.lastgroup == "card" and not real_card(m[0]) else f"[hidden_{m.lastgroup}]", text)
+
+
 def text_of(path):
     data = path.read_bytes()
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
@@ -104,9 +121,17 @@ def single(messages, system):
     return ("\n".join(systems), others[-1][1], bool(turns)) if others[-1][1].strip() else None
 
 
+def camel(value):
+    return {re.sub(r"_([a-z])", lambda m: m[1].upper(), k): v for k, v in value.items()}
+
+
+def gemini(body):
+    return camel(body.get("generationConfig") or body.get("generation_config") or {})
+
+
 def shape(body):
-    settings = body.get("generationConfig") or {}
-    wanted = [body.get("tools"), (body.get("response_format") or {}).get("json_schema"), ((body.get("text") or {}).get("format") or {}).get("schema"),
+    settings, prompt = gemini(body), body.get("prompt")
+    wanted = [prompt if isinstance(prompt, dict) else None, body.get("tools"), (body.get("response_format") or {}).get("json_schema"), ((body.get("text") or {}).get("format") or {}).get("schema"),
               (body.get("output_config") or {}).get("format"), body.get("output_format"), settings.get("responseSchema"), settings.get("responseJsonSchema")]
     return f"[answer format {print_of([w for w in wanted if w])}]" if any(wanted) else None
 

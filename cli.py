@@ -181,6 +181,8 @@ def options():
     p.add_argument("--out", default="out", help="folder holding the trained model")
     p.add_argument("--log", default="logs.jsonl", help="where calls answered by the big AI are saved")
     p.add_argument("--no-log", action="store_true", help="do not save any messages")
+    p.add_argument("--no-hide", action="store_true", help="save emails, phone, card and ID numbers as they are, instead of blanking them out")
+    p.add_argument("--alert", type=address, default=os.environ.get("OSSIFY_ALERT") or None, metavar="URL", help="a Slack, Discord or other web address to message when a task switches off or back on (or set OSSIFY_ALERT)")
     p.add_argument("--check-every", type=whole(2), default=CHECK, metavar="N", help="double-check 1 in N local answers with the big AI, default 20")
     p.add_argument("--learn", type=whole(1), default=0, metavar="N", help="retrain in the background after every N new calls")
     p.add_argument("--data", help="more examples to use in each retraining")
@@ -205,7 +207,7 @@ def lan():
 
 
 def run(args):
-    from core import restore
+    from core import CLICKED, restore
     from proxy import State, serve
     if (args.price_in is None) != (args.price_out is None):
         raise SystemExit("--price-in and --price-out go together")
@@ -224,7 +226,8 @@ def run(args):
     log = None if args.no_log else args.log
     learn = {"every": args.learn, "data": args.data, "out": args.out, "kind": choose(args.model), "fixes": args.fixes} if args.learn else None
     state = State(bundle, args.upstream, log, args.check_every, shrink=args.shrink, learn=learn, shadow=args.shadow, cost=args.cost, cache=args.cache, cap=args.cap_output,
-                  price=(args.price_in, args.price_out) if args.price_in is not None else None, stats=Path(args.out) / ("shadow.json" if args.shadow else "stats.json"), key=args.key)
+                  price=(args.price_in, args.price_out) if args.price_in is not None else None, stats=Path(args.out) / ("shadow.json" if args.shadow else "stats.json"), key=args.key,
+                  alert=args.alert, hiding=not args.no_hide, fixes=Path(args.out) / CLICKED)
     try:
         server = serve(state, args.port, args.host)
     except OSError as e:
@@ -252,7 +255,7 @@ def run(args):
 
 
 def learn(args):
-    from core import build, save, swap
+    from core import build, fix_files, save, swap
     args.guess = args.calls is None or (args.cost is None and args.price_in is None)
     args.calls = args.calls or 100000
     args.cost = 0.002 if args.cost is None else args.cost
@@ -266,7 +269,7 @@ def learn(args):
     except OSError as e:
         raise SystemExit(f"cannot write to the folder {args.out}: {e.strerror}")
     kind = choose(args.model)
-    bundle, results, skipped = build(args.logs, args.target, kind, args.fixes, {"input_col": args.input_col, "output_col": args.output_col})
+    bundle, results, skipped = build(args.logs, args.target, kind, fix_files(args.fixes, args.out), {"input_col": args.input_col, "output_col": args.output_col})
     save(bundle, args.out)
     summary = report(results, skipped, args)
     swap(Path(args.out) / "summary.json", json.dumps(summary))
@@ -316,6 +319,7 @@ def main():
             print(after)
             print(f"{len(before)} -> {len(after)} characters ({1 - len(after) / len(before) if before else 0:.0%} shorter)", file=sys.stderr)
         elif args.command == "export":
+            from core import fix_files
             from export import KINDS, export
             source = args.source or Path("out") / "examples.jsonl"
             if not args.source and not source.is_file():
@@ -326,7 +330,7 @@ def main():
             kind = "taught" if not args.quick and neural.available() else "simple"
             if kind == "simple" and not args.quick:
                 print("making the simple version, which answers fewer calls", file=sys.stderr)
-            export(source, args.file, args.target, args.fixes, {"input_col": args.input_col, "output_col": args.output_col}, kind=kind, folder=Path(source).parent)
+            export(source, args.file, args.target, fix_files(args.fixes, Path(source).parent), {"input_col": args.input_col, "output_col": args.output_col}, kind=kind, folder=Path(source).parent)
         elif args.command == "label":
             from label import label
             label(args)

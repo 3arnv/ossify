@@ -16,8 +16,9 @@ import neural
 import meaning
 from data import read
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 NO_SYSTEM = "(no system prompt)"
+CLICKED = "clicked-fixes.jsonl"
 LEVELS, KNOWN, INSTANT, FORMAT, SMALL, PLENTY = 127, 0.8, 0.9, 2, 5000, 15000
 
 
@@ -470,10 +471,12 @@ def learn(system, rows, target, kind="simple", fixed=None, teachers=()):
         "sizes": [len(system or "") + sum(len(x) for x, _ in rows) / len(rows), sum(len(y) for _, y in rows) / len(rows)]}
 
 
-def apply_fixes(tasks, fixes):
+def apply_fixes(tasks, fixes, known_only=False):
     fixed = defaultdict(dict)
     for system, pairs in fixes:
         for text, label in pairs:
+            if known_only and canon(label) not in {canon(y) for y in tasks.get(system, {}).values()}:
+                continue
             homes = [system] if system in tasks else [s for s, seen in tasks.items() if system is None and canon(label) in {canon(y) for y in seen.values()}]
             if system is None and len(homes) > 1:
                 homes = [s for s in homes if text in tasks[s]] or homes
@@ -484,12 +487,35 @@ def apply_fixes(tasks, fixes):
     return fixed
 
 
+def clicked(path):
+    found = {}
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines() if path else []
+    except (OSError, ValueError):
+        lines = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+            found[row["system"], norm(row["input"])] = {"input": row["input"], "output": row["output"]}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return found
+
+
+def fix_files(given, out):
+    own = Path(out) / CLICKED
+    return [*([given] if given else []), *([own] if any(fix["output"] for fix in clicked(own).values()) else [])] or None
+
+
 def build_groups(paths, fixes=None, columns=None, before=None):
     files = [read(p, **(columns or {}) if i == 0 else {})[0] for i, p in enumerate(paths)]
     groups = {system: dict(pairs) for system, pairs in tasks_of(files)}
     if not groups:
         raise SystemExit("no examples found")
-    fixed = apply_fixes(groups, load(fixes)) if fixes else defaultdict(dict)
+    fixed = defaultdict(dict)
+    for path in fixes if isinstance(fixes, list) else [fixes] if fixes else []:
+        for system, pairs in apply_fixes(groups, load(path), Path(path).name == CLICKED).items():
+            fixed[system].update(pairs)
     for task in (before or {}).get("tasks", []):
         if task["system"] in groups:
             fixed[task["system"]] = {**task.get("fixed", {}), **fixed[task["system"]]}

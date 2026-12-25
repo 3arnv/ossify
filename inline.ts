@@ -30,6 +30,10 @@ function load(number: number) {
   return task;
 }
 
+function pinned(message: string, number: number): boolean {
+  return load(number).fixed[scrambled(words(message).join(" "))] !== undefined;
+}
+
 /** Returns the answer, or null when the big AI should decide. */
 export function answer(message: string, number = 1, coverage = KNOWN): string | null {
   const task = load(number);
@@ -125,14 +129,15 @@ export interface Options {
 export async function sort(message: string, askAI: () => Promise<string>, options: Options = {}): Promise<string> {
   const { task = 1, shadow = false, checkEvery = 20, coverage = KNOWN, guard = true, onAI } = options;
   const onCheck = options.onCheck ?? ((c) => console.log(`ossify ${c.same ? "match" : "MISMATCH"}: ${c.ossify} / ${c.ai}`));
-  let mine: string | null = null, watching = shadow;
+  let mine: string | null = null, watching = shadow, sure = false;
   try {
     mine = answer(message, task, coverage);
-    watching = shadow || (guard && load(task).paused);
+    sure = pinned(message, task);
+    watching = shadow || (guard && !sure && load(task).paused);
   } catch (e) {
     console.error("ossify failed, using the big AI", e);
   }
-  if (mine !== null && !watching && Math.random() * checkEvery >= 1) return mine;
+  if (mine !== null && !watching && (sure || Math.random() * checkEvery >= 1)) return mine;
   let ai: string;
   try {
     ai = await askAI();
@@ -143,7 +148,7 @@ export async function sort(message: string, askAI: () => Promise<string>, option
   if (onAI) quietly(() => onAI(message, ai));
   if (mine === null || typeof ai !== "string") return ai;
   const same = plain(ai) === plain(mine), ossify = mine;
-  if (guard) judge(load(task), same);
+  if (guard && !sure) judge(load(task), same);
   quietly(() => onCheck({ same, ossify, ai, message, task }));
   return ai;
 }
